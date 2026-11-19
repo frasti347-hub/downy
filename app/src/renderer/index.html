@@ -6,10 +6,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Downy</title>
 <link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css">
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="sky" aria-hidden="true"></div>
+<div class="sky" aria-hidden="true"><div class="sky-art"></div></div>
 
 <header class="titlebar">
   <div class="brand">
@@ -92,6 +93,7 @@
       <button type="button" class="set-link" data-page="speed" data-icon="zap"><span>Speed</span></button>
       <button type="button" class="set-link" data-page="chrome" data-icon="chrome"><span>Chrome</span></button>
       <button type="button" class="set-link" data-page="app" data-icon="monitor"><span>App</span></button>
+      <button type="button" class="set-link" data-page="customization" data-icon="sparkles" aria-label="Customization" title="Customization"><span>Customization</span></button>
       <button type="button" class="set-link" data-page="about" data-icon="info"><span>About</span></button>
     </nav>
 
@@ -207,6 +209,39 @@
           </div>
         </section>
 
+        <section class="set-page" data-page="customization" aria-labelledby="pCustomization" hidden>
+          <h3 id="pCustomization">Customization</h3>
+          <p class="set-page-help">Choose a sky and matching colors for Downy.</p>
+          <fieldset class="theme-options">
+            <legend class="sr-only">Color theme</legend>
+            <label class="theme-card">
+              <input class="sr-only" type="radio" name="theme" value="original" checked>
+              <span class="theme-preview" data-theme="original" aria-hidden="true"><span class="sky-art"></span></span>
+              <span class="theme-label">Original<span class="theme-check" data-icon="tick"></span></span>
+            </label>
+            <label class="theme-card">
+              <input class="sr-only" type="radio" name="theme" value="emerald">
+              <span class="theme-preview" data-theme="emerald" aria-hidden="true"><span class="sky-art"></span></span>
+              <span class="theme-label">Emerald<span class="theme-check" data-icon="tick"></span></span>
+            </label>
+            <label class="theme-card">
+              <input class="sr-only" type="radio" name="theme" value="amber">
+              <span class="theme-preview" data-theme="amber" aria-hidden="true"><span class="sky-art"></span></span>
+              <span class="theme-label">Amber<span class="theme-check" data-icon="tick"></span></span>
+            </label>
+            <label class="theme-card">
+              <input class="sr-only" type="radio" name="theme" value="ice">
+              <span class="theme-preview" data-theme="ice" aria-hidden="true"><span class="sky-art"></span></span>
+              <span class="theme-label">Ice Blue<span class="theme-check" data-icon="tick"></span></span>
+            </label>
+            <label class="theme-card">
+              <input class="sr-only" type="radio" name="theme" value="rose">
+              <span class="theme-preview" data-theme="rose" aria-hidden="true"><span class="sky-art"></span></span>
+              <span class="theme-label">Rose<span class="theme-check" data-icon="tick"></span></span>
+            </label>
+          </fieldset>
+        </section>
+
         <section class="set-page" data-page="about" aria-labelledby="pAbout" hidden>
           <h3 id="pAbout">About</h3>
           <p class="set-page-help">The version, updates and the tools Downy uses for YouTube</p>
@@ -235,6 +270,7 @@
 </dialog>
 
 <dialog class="modal welcome" id="welcome" aria-labelledby="welcomeTitle">
+  <div class="sky-art sky-card" aria-hidden="true"></div>
   <div class="modal-inner">
     <img class="welcome-logo" src="assets/icon.png" alt="" width="44" height="44">
 

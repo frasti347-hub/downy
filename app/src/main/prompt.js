@@ -32,6 +32,12 @@ class Prompts {
     this.settings = settings;
     this.items = new Map(); // request id -> { id, state, downloadId, kind, url, site, draft, view }
     this.boxes = new Set(); // open windows: { win, entries, collecting, site, busy }
+    let theme = settings?.get().theme;
+    settings?.on("change", (next) => {
+      if (next.theme === theme) return;
+      theme = next.theme;
+      for (const box of this.boxes) box.win?.webContents.send("settings", next);
+    });
 
     const handle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
       try {
@@ -167,6 +173,7 @@ class Prompts {
     return {
       collecting: box.collecting,
       maxActive: this.settings?.get().maxActive || 3,
+      theme: this.settings?.get().theme || "original",
       // The download folder, so the window can name folders inside it the short way, like YouTube/1080p.
       root: this.settings?.get().downloadDir || "",
       // Files all go to Downloads, so the window can name the folder. With videos it can't.

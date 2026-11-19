@@ -373,6 +373,8 @@ function fit() {
   new ResizeObserver(fit).observe(document.body);
   const res = await downy.promptGet();
   if (!res.ok) return showError(res.error);
+  document.documentElement.dataset.theme = res.data.theme;
+  downy.onSettings(({ theme }) => { document.documentElement.dataset.theme = theme; });
   update(res.data);
   downy.onPrompt(update);
 

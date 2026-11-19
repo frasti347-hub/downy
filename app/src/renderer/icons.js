@@ -27,6 +27,7 @@ window.ICONS = {
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   chrome: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="21.17" x2="12" y1="8" y2="8"/><line x1="3.95" x2="8.54" y1="6.06" y2="14"/><line x1="10.88" x2="15.46" y1="21.94" y2="15.99"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+  sparkles: '<path d="M9 2 7.1 7.1 2 9l5.1 1.9L9 16l1.9-5.1L16 9l-5.1-1.9L9 2ZM18 13l-1.2 3.8L13 18l3.8 1.2L18 23l1.2-3.8L23 18l-3.8-1.2L18 13Z"/>',
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   hourglass: '<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.41L12 12l-4.41 4.42A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.41L12 12l4.41-4.42A2 2 0 0 0 17 6.17V2"/>',

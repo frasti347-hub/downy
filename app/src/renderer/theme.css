@@ -1,0 +1,152 @@
+/* The original Downy palette is also used by its preview in Settings. */
+:root, [data-theme="original"] {
+  --sky-filter: none;
+  --sky-base: #000;
+  --text: #f1f0ff;
+  --text-soft: #d9d6f2;
+  --muted: #a6a3c0;
+  --faint: #8784a6;
+  --accent: #8a7fe8;
+  --accent-2: #6f8cff;
+  --accent-hi: #b4aaff;
+  --accent-ink: #e6e2ff;
+  --accent-glow: #7864ff;
+  --accent-shade: #4a3cc4;
+  --fill-start: #6f6cf0;
+  --fill-end: #a99fff;
+  --fill-full: #5d57c9;
+  --post-end: #9aa6ff;
+  --surface: #0b0a1e;
+  --surface-raised: #0d0b26;
+  --surface-deep: #07061a;
+  --surface-inset: #03030a;
+  --surface-sidebar: #050412;
+  --card-veil: #05040f;
+  --track: #16143a;
+  --track-mid: #1d1a4a;
+  --track-strong: #262260;
+  --tile-light: #3b3585;
+  --tile-dark: #1c1948;
+}
+
+[data-theme="emerald"] {
+  --sky-filter: hue-rotate(255deg);
+  --sky-base: #030f0a;
+  --accent: #50b891;
+  --accent-2: #30cbb2;
+  --accent-hi: #91e7c3;
+  --surface: #0a1c17;
+}
+
+[data-theme="amber"] {
+  --sky-filter: hue-rotate(145deg);
+  --sky-base: #130b04;
+  --accent: #d69b58;
+  --accent-2: #ec8358;
+  --accent-hi: #ffcd95;
+  --surface: #21160e;
+}
+
+[data-theme="ice"] {
+  --sky-filter: hue-rotate(303deg);
+  --sky-base: #040e17;
+  --accent: #56a9d5;
+  --accent-2: #53c8e3;
+  --accent-hi: #9fdef8;
+  --surface: #0b1a24;
+}
+
+[data-theme="rose"] {
+  --sky-filter: hue-rotate(73deg);
+  --sky-base: #140710;
+  --accent: #d970a4;
+  --accent-2: #f07ca2;
+  --accent-hi: #ffabd2;
+  --surface: #21101b;
+}
+
+:root:is([data-theme="emerald"], [data-theme="amber"], [data-theme="ice"], [data-theme="rose"]) {
+  --text: color-mix(in srgb, var(--accent-hi) 12%, white);
+  --text-soft: color-mix(in srgb, var(--accent-hi) 28%, #e5e3ee);
+  --muted: color-mix(in srgb, var(--accent-hi) 23%, #aaa6b6);
+  --faint: color-mix(in srgb, var(--accent-hi) 23%, #82808e);
+  --accent-ink: color-mix(in srgb, var(--accent-hi) 40%, white);
+  --accent-glow: var(--accent-2);
+  --accent-shade: color-mix(in srgb, var(--accent) 68%, var(--surface));
+  --fill-start: color-mix(in srgb, var(--accent) 87%, var(--surface));
+  --fill-end: var(--accent-hi);
+  --fill-full: color-mix(in srgb, var(--accent) 74%, var(--surface));
+  --post-end: color-mix(in srgb, var(--accent-2) 56%, white);
+  --surface-raised: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --surface-deep: color-mix(in srgb, var(--surface) 78%, var(--sky-base));
+  --surface-inset: var(--sky-base);
+  --surface-sidebar: var(--surface-deep);
+  --card-veil: var(--sky-base);
+  --track: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  --track-mid: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  --track-strong: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  --tile-light: color-mix(in srgb, var(--accent) 44%, var(--surface));
+  --tile-dark: var(--track-mid);
+}
+
+:root {
+  color-scheme: dark;
+  --rose: #e0648f;
+  --rose-hi: #ff9ebf;
+  --amber: #e8c27c;
+  --mint: #8fdcc0;
+  --line: #ffffff12;
+  --line-soft: #ffffff0a;
+  --line-accent: rgb(from var(--accent-hi) r g b / 12%);
+  --accent-hover: rgb(from var(--accent-hi) r g b / 8%);
+  --accent-border: rgb(from var(--accent-hi) r g b / 15%);
+  --accent-focus: rgb(from var(--accent-hi) r g b / 25%);
+  --inset-glass: rgb(from var(--surface-inset) r g b / 55%);
+  --fill-glow: rgb(from var(--fill-end) r g b / 80%);
+  --g: linear-gradient(90deg, #000 1px, #0000 1px), linear-gradient(0deg, #000 1px, #0000 1px);
+  --s: inset 0 -14px 22px -16px rgb(from var(--accent-glow) r g b / 55%), inset 0 1px 0 #ffffff0a;
+  --plate: linear-gradient(90deg, rgb(from var(--accent) r g b / 8%), rgb(from var(--accent-2) r g b / 3%) 60%, transparent),
+    color-mix(in srgb, var(--surface-deep) 78%, transparent);
+  --glow-fill: radial-gradient(100% 60% at 50% 0%, #ffffff1f, #0000 70%),
+    linear-gradient(150deg, rgb(from var(--accent) r g b / 50%), rgb(from var(--accent-2) r g b / 15%) 60%, rgb(from var(--accent-shade) r g b / 15%)), var(--surface-raised);
+  --glow-edge: inset 0 1px 0 #ffffff26, inset 0 -8px 14px -10px var(--fill-glow), 0 0 0 1px rgb(from var(--accent-hi) r g b / 20%);
+  --font: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+/* Only the original bitmap gets a hue shift. Screen blending carries the
+   theme's dark base through the black pixels without moving the pattern. */
+.sky-art {
+  --sky-line: color-mix(in srgb, var(--sky-base) 62%, black);
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+  background-color: var(--sky-base);
+}
+.sky-art::before, .sky-art::after { content: ""; position: absolute; inset: 0; }
+.sky-art::before {
+  background: url("assets/sky.png") var(--sky-position, right bottom) / var(--sky-size, var(--w) auto) no-repeat;
+  image-rendering: pixelated;
+  filter: var(--sky-filter);
+  mix-blend-mode: screen;
+}
+.sky-art::after {
+  background-image: var(--sky-veil, linear-gradient(transparent, transparent)),
+    linear-gradient(90deg, var(--sky-line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--sky-line) 1px, transparent 1px);
+  background-size: 100% 100%, var(--sky-cell, var(--d)) var(--sky-cell, var(--d)), var(--sky-cell, var(--d)) var(--sky-cell, var(--d));
+  background-position: 0 0, var(--sky-grid-position, right bottom), var(--sky-grid-position, right bottom);
+  background-repeat: no-repeat, repeat, repeat;
+}
+.sky-card {
+  --sky-position: 85% 8%;
+  --sky-grid-position: right top;
+  --sky-veil: linear-gradient(rgb(from var(--card-veil) r g b / 55%),
+    rgb(from var(--card-veil) r g b / 88%) var(--veil-middle, 45%), rgb(from var(--card-veil) r g b / 93%));
+  z-index: -1;
+}
+.sky-card::after {
+  box-shadow: inset 0 1px 0 #ffffff12, inset 0 -18px 28px -20px rgb(from var(--accent-glow) r g b / 40%);
+}
