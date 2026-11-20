@@ -31,7 +31,7 @@
 
 [data-theme="emerald"] {
   --sky-filter: hue-rotate(255deg);
-  --sky-base: #030f0a;
+  --sky-base: #020b07;
   --accent: #50b891;
   --accent-2: #30cbb2;
   --accent-hi: #91e7c3;
@@ -40,7 +40,7 @@
 
 [data-theme="amber"] {
   --sky-filter: hue-rotate(145deg);
-  --sky-base: #130b04;
+  --sky-base: #0e0803;
   --accent: #d69b58;
   --accent-2: #ec8358;
   --accent-hi: #ffcd95;
@@ -49,7 +49,7 @@
 
 [data-theme="ice"] {
   --sky-filter: hue-rotate(303deg);
-  --sky-base: #040e17;
+  --sky-base: #030a11;
   --accent: #56a9d5;
   --accent-2: #53c8e3;
   --accent-hi: #9fdef8;
@@ -58,7 +58,7 @@
 
 [data-theme="rose"] {
   --sky-filter: hue-rotate(73deg);
-  --sky-base: #140710;
+  --sky-base: #0f050c;
   --accent: #d970a4;
   --accent-2: #f07ca2;
   --accent-hi: #ffabd2;
