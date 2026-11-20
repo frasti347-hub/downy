@@ -29,24 +29,6 @@
   --tile-dark: #1c1948;
 }
 
-[data-theme="emerald"] {
-  --sky-filter: hue-rotate(255deg);
-  --sky-base: #000;
-  --accent: #50b891;
-  --accent-2: #30cbb2;
-  --accent-hi: #91e7c3;
-  --surface: #0a1c17;
-}
-
-[data-theme="amber"] {
-  --sky-filter: hue-rotate(145deg);
-  --sky-base: #000;
-  --accent: #d69b58;
-  --accent-2: #ec8358;
-  --accent-hi: #ffcd95;
-  --surface: #21160e;
-}
-
 [data-theme="ice"] {
   --sky-filter: hue-rotate(303deg);
   --sky-base: #000;
@@ -65,7 +47,7 @@
   --surface: #21101b;
 }
 
-:root:is([data-theme="emerald"], [data-theme="amber"], [data-theme="ice"], [data-theme="rose"]) {
+:root:is([data-theme="ice"], [data-theme="rose"]) {
   --text: color-mix(in srgb, var(--accent-hi) 12%, white);
   --text-soft: color-mix(in srgb, var(--accent-hi) 28%, #e5e3ee);
   --muted: color-mix(in srgb, var(--accent-hi) 23%, #aaa6b6);

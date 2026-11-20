@@ -19,7 +19,7 @@ const DEFAULTS = {
 };
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
-const THEMES = new Set(["original", "emerald", "amber", "ice", "rose"]);
+const THEMES = new Set(["original", "ice", "rose"]);
 
 class Settings extends EventEmitter {
   constructor(dir) {
