@@ -243,7 +243,8 @@ class Manager extends EventEmitter {
     if (this.emitTimer) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
-      this.emit("update", this.list());
+      // Quitting destroys the tray, and an update that arrives after that makes main.js throw.
+      if (!this.stopping) this.emit("update", this.list());
     }, 150);
   }
 

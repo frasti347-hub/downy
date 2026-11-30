@@ -639,6 +639,22 @@ test("quitting in the middle of a scheduled run leaves the files waiting for the
   await srv.asked(at("a"), 2);
 });
 
+// main.js destroys the tray once shutdown() returns. An "update" after that reaches updateTray, which throws, and
+// Electron answers an uncaught error in the main process with a dialog nobody closes, so Downy never exits.
+test("a download that stops for the quit sends no update after shutdown", async (t) => {
+  const srv = await fileServer(t, filesFor(["a"], { hold: true }));
+  const { m } = manager(t, { saved: scheduledRows(srv.base, ["a"]) });
+  m.releaseScheduled();
+  await srv.asked(at("a"));
+  await m.shutdown();
+  assert.equal(statuses(m).a, "scheduled");
+
+  const updates = [];
+  m.on("update", (list) => updates.push(list));
+  await new Promise((resolve) => setTimeout(resolve, 400)); // changed() waits 150 ms before it emits
+  assert.deepEqual(updates, []);
+});
+
 test("saved scheduled files stay scheduled and saved waiting or running ones on the schedule go back to it", async (t) => {
   const ids = ["w", "i", "q", "r"];
   const srv = await fileServer(t, filesFor(ids));
