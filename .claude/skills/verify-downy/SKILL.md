@@ -21,6 +21,7 @@ For a fixed feature, open `features/README.md` and follow that feature's file. T
 ```bash
 $V launch            # seeded: welcome screen skipped, downloads go into this run
 $V launch --fresh    # empty data folder, for driving the welcome screen
+$V launch --history seed.json   # starts with seed.json as data/downloads.json, such as a long Finished list
 ```
 
 It does this:

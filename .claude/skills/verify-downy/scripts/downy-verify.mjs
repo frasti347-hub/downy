@@ -3,7 +3,8 @@
 // Every run lives in <repo>/.verify/<run-id>/ with data/, downloads/ and evidence/.
 // Cleanup deletes data/ and downloads/ and keeps evidence/.
 //
-//   node downy-verify.mjs launch [--fresh]     start Downy + the local file server, wait until usable
+//   node downy-verify.mjs launch [--fresh] [--history file.json]   start Downy + the local file server, wait until usable
+//                                              --history starts Downy with that file as its downloads.json
 //   node downy-verify.mjs doctor               read-only health check of the current run
 //   node downy-verify.mjs click <css> [--text "Button text"] [--target prompt]
 //   node downy-verify.mjs type <css> <text> [--replace] [--target prompt]   --replace presses Ctrl+A first
@@ -402,6 +403,7 @@ async function serve(dir) {
 
 async function launch() {
   const fresh = !!flag("--fresh");
+  const history = flag("--history");
   const id = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
   const dir = path.join(VERIFY, `run-${id}`);
   for (const sub of ["data", "downloads", "evidence"]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
@@ -418,6 +420,8 @@ async function launch() {
       closeToTray: false, // closing the window quits, so cleanup can quit gracefully
     }, null, 2));
   }
+
+  if (typeof history === "string") fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
 
   // The file server outlives this command, so it runs as its own detached process.
   const srv = spawn(process.execPath, [fileURLToPath(import.meta.url), "__serve", dir], { detached: true, stdio: "ignore", windowsHide: true });
