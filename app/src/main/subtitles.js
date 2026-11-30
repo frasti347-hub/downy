@@ -104,6 +104,9 @@ function remember(prev, list, pickedIds) {
   return [...new Set([...(prev || []).filter((l) => !offered.has(l)), ...picked])];
 }
 
+// What a track is called in a player's menu and in a message.
+const label = (t) => t.name + (t.auto ? " (auto-generated)" : "");
+
 // ffmpeg arguments for subtitles that are already .srt files: subs is [{ file, lang, name, auto }].
 // The inputs go after the video's own inputs, which number firstIndex. The outputs go after
 // "-c copy", since ffmpeg lets the last codec option that matches a stream win.
@@ -116,7 +119,7 @@ function muxArgs(subs, firstIndex, container) {
       "-c:s", CODECS[container],
       ...subs.flatMap((s, k) => [
         `-metadata:s:s:${k}`, `language=${langTag(s.lang, container)}`,
-        `-metadata:s:s:${k}`, `title=${s.name}${s.auto ? " (auto-generated)" : ""}`,
+        `-metadata:s:s:${k}`, `title=${label(s)}`,
       ]),
     ],
   };
@@ -128,4 +131,4 @@ function convertArgs(src, out, clip) {
   return ["-i", src, ...(clip ? ["-ss", String(clip.start), "-t", String(clip.end - clip.start)] : []), out];
 }
 
-module.exports = { CODECS, tracks, publicTracks, preselect, remember, langTag, muxArgs, convertArgs };
+module.exports = { CODECS, tracks, publicTracks, preselect, remember, langTag, label, muxArgs, convertArgs };

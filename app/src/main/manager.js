@@ -12,6 +12,7 @@ const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("
 const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
+const subtitles = require("./subtitles");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
@@ -116,6 +117,37 @@ function removeQuietly(file) {
   try {
     fs.rmSync(file, { force: true });
   } catch {}
+}
+
+// Renames a file, or copies it when the folders are on different drives. The original stays after a copy.
+async function moveFile(from, to) {
+  try {
+    await fs.promises.rename(from, to);
+  } catch {
+    try {
+      await fs.promises.copyFile(from, to);
+    } catch (e) {
+      removeQuietly(to);
+      throw e;
+    }
+  }
+}
+
+// Fetches a small file. A refusal carries the status, so the caller can tell an expired link from a network error.
+async function fetchFile(url, file, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw Object.assign(new Error(`The server answered ${res.status}`), { status: res.status });
+  await fs.promises.writeFile(file, Buffer.from(await res.arrayBuffer()));
+}
+
+// A subtitle link that answers with these has expired or was not ready. Asking yt-dlp again gives a fresh one.
+const STALE_LINK = new Set([403, 404, 410, 429]);
+
+// "Saved without the German and French subtitles"
+function missedNote(tracks) {
+  const names = tracks.map(subtitles.label);
+  const list = names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Saved without the ${list} subtitles`;
 }
 
 function killTree(proc) {
@@ -224,7 +256,7 @@ class Manager extends EventEmitter {
       // yt-dlp cuts a clip out with ffmpeg and prints one progress line at the very end, so the bar has nothing to show until then.
       indeterminate: j.mode === "ytdlp" && !!j.clip && j.status === "downloading" && !j.downloaded,
       segments, connections: segments.filter((s) => s.live).length || (rt?.proc ? this.settings.get().connections : 0),
-      postProgress: j.postProgress || 0, resumable: j.resumable,
+      postProgress: j.postProgress || 0, resumable: j.resumable, note: j.note || "",
       batch: j.batch || null, batchIndex: j.batchIndex || 0, batchAt: j.batchAt || 0, batchMode: j.batch ? j.batchMode || "one" : null,
     };
   }
@@ -268,8 +300,21 @@ class Manager extends EventEmitter {
   // A download is built as a draft first, so the confirm window can show its
   // default folder and name, then added with commit() once the user agrees.
   // clip is { start, end } in seconds, or empty for the whole video.
-  async add(url, optionId, custom, clip) {
-    return this.commit(await this.draftVideo(url, optionId, clip), custom);
+  // subs lists the ids of the subtitle tracks picked for a video. Without it, the languages
+  // remembered from earlier downloads are used.
+  async add(url, optionId, custom, clip, subs) {
+    const job = await this.draftVideo(url, optionId, clip, subs);
+    const added = this.commit(job, custom);
+    if (Array.isArray(subs) && job.kind === "video") await this.rememberSubtitles(url, subs);
+    return added;
+  }
+
+  // The languages picked for this video are ticked again on the next one. A failure here must not undo the download.
+  async rememberSubtitles(url, picked) {
+    try {
+      const list = subtitles.tracks((await this.cache.get(url)).info);
+      if (list.length) this.settings.set({ subtitleLangs: subtitles.remember(this.settings.get().subtitleLangs, list, picked) });
+    } catch {}
   }
 
   async addFile(spec, custom) {
@@ -319,7 +364,8 @@ class Manager extends EventEmitter {
   }
 
   // rawClip comes from outside, so it is checked here against the length of the video.
-  async draftVideo(url, optionId, rawClip) {
+  // subs is the ids of the subtitle tracks to keep, or undefined for the remembered languages.
+  async draftVideo(url, optionId, rawClip, subs) {
     const entry = await this.cache.get(url);
     const option = buildOptions(entry.info).find((o) => o.id === optionId);
     if (!option) throw new Error("That format is not available for this video");
@@ -337,6 +383,13 @@ class Manager extends EventEmitter {
       status: "queued", error: "", filepath: "", created: Date.now(), finished: null, infoFile: entry.file,
     };
     if (clip) job.clip = clip;
+    if (job.kind === "video") {
+      // The links expire, so a job keeps what identifies a track and looks the link up again when it needs it.
+      const list = subtitles.tracks(info);
+      const ids = Array.isArray(subs) ? subs : subtitles.preselect(list, this.settings.get().subtitleLangs);
+      const picked = list.filter((t) => ids.includes(t.id)).map(({ id, key, lang, name, auto }) => ({ id, key, lang, name, auto }));
+      if (picked.length) job.subtitles = picked;
+    }
     return job;
   }
 
@@ -871,17 +924,22 @@ class Manager extends EventEmitter {
       j.filepath = out;
       return;
     }
+    const subs = j.kind === "video" && j.subtitles?.length ? await this.fetchSubtitles(j, rt) : [];
+    const embed = subs.length > 0 && !this.settings.get().subtitleFiles;
     const media = this.mediaInputs(j);
     const inputs = media.flatMap((i) => (j.clip ? ["-ss", String(i.seek), "-i", i.url] : ["-i", i.url]));
     const cut = j.clip ? ["-t", String(j.clip.end - j.clip.start)] : [];
     const meta = ["-metadata", `title=${j.title}`, "-metadata", `comment=${j.url}`];
+    const videoArgs = (container, file) => {
+      const mux = embed ? subtitles.muxArgs(subs, media.length, container) : { inputs: [], outputs: [] };
+      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : mux.inputs.length ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
+      const tail = container === "mp4" ? ["-movflags", "+faststart", file] : [file];
+      return [...inputs, ...mux.inputs, ...maps, "-c", "copy", ...mux.outputs, ...cut, ...meta, ...tail];
+    };
     let args;
-    if (j.kind === "video" && media.length === 2) {
+    if (j.kind === "video") {
       j.status = "merging";
-      args = [...inputs, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", ...cut, ...meta, "-movflags", "+faststart", out];
-    } else if (j.kind === "video") {
-      j.status = "merging";
-      args = [...inputs, "-c", "copy", ...cut, ...meta, "-movflags", "+faststart", out];
+      args = videoArgs("mp4", out);
     } else if (j.kind === "mp3") {
       j.status = "converting";
       args = [...inputs, "-vn", "-c:a", "libmp3lame", "-q:a", "0", ...cut, ...meta, out];
@@ -895,22 +953,101 @@ class Manager extends EventEmitter {
     this.changed();
     // A stopped or failed ffmpeg leaves a broken file behind; uniquePath made sure it is ours.
     try {
-      await this.ffmpeg(args, j, rt);
-    } catch (e) {
-      removeQuietly(out);
-      if (j.kind !== "video" || rt.ctrl.signal.aborted) throw e;
-      // Some codec pairs do not fit in MP4. MKV holds anything.
-      const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
       try {
-        await this.ffmpeg([...args.slice(0, -3), mkv], j, rt);
-      } catch (e2) {
-        removeQuietly(mkv);
-        throw e2;
+        await this.ffmpeg(args, j, rt);
+        j.filepath = out;
+      } catch (e) {
+        removeQuietly(out);
+        if (j.kind !== "video" || rt.ctrl.signal.aborted) throw e;
+        // Some codec pairs do not fit in MP4. MKV holds anything.
+        const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
+        try {
+          await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
+        } catch (e2) {
+          removeQuietly(mkv);
+          throw e2;
+        }
+        j.filepath = mkv;
       }
-      j.filepath = mkv;
-      return;
+      if (subs.length && !embed) {
+        const { dir, name } = path.parse(j.filepath);
+        for (const s of subs) {
+          const lang = cleanName(s.lang) || "und";
+          await moveFile(s.file, uniquePath(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
+        }
+      }
+    } finally {
+      for (const s of subs) removeQuietly(s.file);
     }
-    j.filepath = out;
+  }
+
+  async fetchSubtitles(j, rt) {
+    const parts = this.partsDir();
+    const isAbort = (e) => rt.ctrl.signal.aborted || e instanceof AbortError || e?.name === "AbortError";
+    const loadTracks = async (fresh) => {
+      const { info } = await this.cache.get(j.url, fresh ? { fresh: true } : undefined);
+      if (rt.ctrl.signal.aborted) throw new AbortError();
+      return subtitles.tracks(info);
+    };
+    let list;
+    let refreshed = false;
+    try {
+      list = await loadTracks(false);
+    } catch (e) {
+      if (isAbort(e)) throw new AbortError();
+      j.note = missedNote(j.subtitles);
+      return [];
+    }
+    const refreshTracks = async () => {
+      if (refreshed) return false;
+      refreshed = true;
+      try {
+        list = await loadTracks(true);
+        return true;
+      } catch (e) {
+        if (isAbort(e)) throw new AbortError();
+        return false;
+      }
+    };
+    const ready = [];
+    const skipped = [];
+    for (const [k, s] of j.subtitles.entries()) {
+      let raw = "";
+      let ok = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let track = list.find((t) => t.id === s.id);
+        if (!track && await refreshTracks()) track = list.find((t) => t.id === s.id);
+        if (!track) break;
+        raw = path.join(parts, `${j.id}.sub.${k}.${track.ext}`);
+        try {
+          await fetchFile(track.url, raw, rt.ctrl.signal);
+          ok = true;
+          break;
+        } catch (e) {
+          removeQuietly(raw);
+          if (isAbort(e)) throw new AbortError();
+          if ((e?.status && !STALE_LINK.has(e.status)) || !(await refreshTracks())) break;
+        }
+      }
+      if (!ok) {
+        skipped.push(s);
+        continue;
+      }
+      const srt = path.join(parts, `${j.id}.sub.${k}.out.srt`);
+      try {
+        await this.ffmpeg(subtitles.convertArgs(raw, srt, j.clip), j, rt);
+      } catch (e) {
+        removeQuietly(srt);
+        if (isAbort(e)) throw new AbortError();
+        skipped.push(s);
+        continue;
+      } finally {
+        removeQuietly(raw);
+      }
+      ready.push({ ...s, file: srt });
+    }
+    j.note = skipped.length ? missedNote(skipped) : "";
+    return ready;
   }
 
   // What ffmpeg reads for each role. A clip's init bytes and clip bytes are two files that its concat
@@ -987,6 +1124,10 @@ class Manager extends EventEmitter {
     ];
     if (j.kind === "video") args.push("--merge-output-format", "mp4");
     if (j.clip) args.push("--download-sections", `*${j.clip.start}-${j.clip.end}`);
+    if (j.kind === "video" && j.subtitles?.length && !j.clip) {
+      args.push("--write-subs", "--write-auto-subs", "--sub-langs", j.subtitles.map((t) => t.key).join(","));
+      args.push(...(s.subtitleFiles ? ["--convert-subs", "srt"] : ["--embed-subs"]));
+    }
     if (j.kind === "mp3") args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
     if (j.kind === "audio" && j.streams?.[0]?.ext !== "m4a") args.push("-x", "--audio-format", "m4a");
     // The info file is the value of --load-info-json. A page URL goes last, after "--",
@@ -1048,6 +1189,16 @@ class Manager extends EventEmitter {
     for (const st of j.streams || []) {
       if (st.path && this.isPartsDir(path.dirname(st.path))) removeQuietly(st.path);
       delete st.headers; // they can hold the browser's cookies and are not needed any more
+    }
+    const parts = path.join(this.dataDir, "parts");
+    if (this.isPartsDir(parts)) {
+      let subNames = [];
+      try {
+        subNames = fs.readdirSync(parts);
+      } catch {}
+      for (const n of subNames) {
+        if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
+      }
     }
     if (j.mode !== "ytdlp") return;
     // yt-dlp names its temp files after the output name, so keep those of other unfinished jobs.
