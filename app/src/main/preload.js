@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("downy", {
   checkFile: call("file:check"),
   pause: call("pause"),
   resume: call("resume"),
+  setLimit: call("limit"),
   pauseAll: call("pause-all"),
   resumeAll: call("resume-all"),
   cancel: call("cancel"),
