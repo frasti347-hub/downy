@@ -68,6 +68,7 @@ $V type '#url' "$B/file/small.bin"     # clicks the field, then inserts the text
 $V type '#url' "$B/login" --replace    # clicks, presses Ctrl+A, then types over the old text
 $V key Enter                           # Enter, Escape, Tab, the arrows, Home, End, PageUp, PageDown
 $V key Shift+ArrowRight --target prompt  # modifiers go in front, joined with +
+$V key Ctrl+F                          # a single letter works too
 $V drag '.trim-handle.start' 44 --target prompt   # presses at the centre, moves 44 px right in steps, lets go
 $V drag '.trim-handle.end' -404 --shot mid-drag --target prompt   # --shot captures while the button is down
 $V click '[data-id="<id>"] button[aria-label="Pause"]'
