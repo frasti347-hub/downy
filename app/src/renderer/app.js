@@ -937,20 +937,25 @@ function render() {
   if (!empty.hidden) {
     if (searching()) {
       const other = state.folder ? state.downloads.filter((d) => d.status === "done" && !inFolder(d, state.folder) && found(d)).length : 0;
-      const msg = `Nothing matches "${state.query.trim()}"` + (other ? ` ${other} in other folders.` : "");
-      const acts = el("span", "empty-acts");
-      if (other) {
-        const all = el("button", "sec-act", "Search all folders");
-        all.type = "button";
-        all.onclick = () => openTab("done");
-        acts.append(all);
+      const msg = `Nothing matches "${state.query.trim()}".` + (other ? ` ${files(other)} in other folders do.` : "");
+      // Renders come with every progress tick, so rebuild only on a change to keep focus on the buttons.
+      if (empty.dataset.sig !== msg) {
+        empty.dataset.sig = msg;
+        const acts = el("span", "empty-acts");
+        if (other) {
+          const all = el("button", "sec-act", "Search all folders");
+          all.type = "button";
+          all.onclick = () => openTab("done");
+          acts.append(all);
+        }
+        const clr = el("button", "sec-act", "Clear search");
+        clr.type = "button";
+        clr.onclick = () => clearSearch(true);
+        acts.append(clr);
+        empty.replaceChildren(msg, acts);
       }
-      const clr = el("button", "sec-act", "Clear search");
-      clr.type = "button";
-      clr.onclick = () => clearSearch(true);
-      acts.append(clr);
-      empty.replaceChildren(msg, acts);
     } else {
+      empty.dataset.sig = "";
       empty.textContent = view === "failed" ? "No failed downloads." : state.folder ? "Nothing in this folder yet." : "No finished downloads yet.";
     }
   }
