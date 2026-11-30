@@ -454,8 +454,7 @@ class Manager extends EventEmitter {
 
   // ------------------------------------------------------- the download schedule
 
-  // The schedule's start time. Scheduled files join the end of the line in their old order
-  // and keep onSchedule until they end. Returns their ids.
+  // Scheduled files join the end of the line in their old order. Returns their ids.
   releaseScheduled() {
     const waiting = [...this.jobs.values()].filter((j) => j.status === "scheduled").sort(byOrder);
     if (!waiting.length) return [];
@@ -467,8 +466,6 @@ class Manager extends EventEmitter {
     return waiting.map((j) => j.id);
   }
 
-  // The schedule's stop time. With keep, files that are waiting or running go back to waiting for the
-  // next start, and a running one keeps its progress. Without keep they are paused and leave the schedule.
   // Merging and converting files finish, as with pause(). Without keep, files still waiting for the start
   // are paused too: when Downy was closed at the stop time, load() already put the run's files back there.
   parkScheduled(keep) {

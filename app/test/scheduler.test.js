@@ -397,7 +397,6 @@ test("schedule.json survives restart including an open run, which keeps releasin
   assert.equal(s1.get().running, true);
   s1.close();
 
-  // Simulate Downy restart: manager.load() restores interrupted scheduled jobs back to "scheduled".
   now = localMs(2026, 11, 30, 2, 30);
   const manager2 = fakeManager([
     { id: "j1", status: "scheduled", onSchedule: true },
