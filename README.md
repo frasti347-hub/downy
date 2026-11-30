@@ -31,6 +31,7 @@ The code is in `app/src/main/segmented.js`.
   Videos\             videos from every other site, sorted the same way
     720p\  1080p\  Best\ ...
   ```
+- Searches the Finished list by title, file name, site or folder. Press Ctrl+F to jump to it and Esc to clear.
 - Lives in the system tray. Closing the window keeps downloads running. Quit from the tray icon.
 - Can start with Windows (Settings, Start with Windows).
 
