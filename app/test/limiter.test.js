@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const { Limiter, tightest } = require("../src/main/limiter");
 const { AbortError } = require("../src/main/segmented");
+const { Settings } = require("../src/main/settings");
 
 const MB = 1024 * 1024;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,4 +95,22 @@ test("tightest picks the smallest rate that is set", () => {
   assert.equal(tightest(0, 0), 0);
   assert.equal(tightest(undefined, 5), 5);
   assert.equal(tightest(300, 100, 0), 100);
+});
+
+// ---------------------------------------------------------------- settings
+
+test("the speed limit is off by default, and its size is kept between 1 KB/s and 1 TB/s", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "downy-limit-settings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const s = new Settings(dir);
+  assert.equal(s.get().limitOn, false);
+  assert.equal(s.get().speedLimit, 5 * MB);
+  assert.equal(s.get().limitUnit, "MB");
+  assert.equal(s.set({ limitOn: 1, speedLimit: 12.6 * MB, limitUnit: "KB" }).limitOn, true);
+  assert.equal(s.get().speedLimit, Math.round(12.6 * MB));
+  assert.equal(s.set({ speedLimit: 10 }).speedLimit, 1024);
+  assert.equal(s.set({ speedLimit: -3 }).speedLimit, 1024);
+  assert.equal(s.set({ speedLimit: 1e15 }).speedLimit, 1024 ** 4);
+  assert.equal(s.set({ speedLimit: "fast" }).speedLimit, 1024 ** 4, "text that is not a number leaves the value alone");
+  assert.equal(new Settings(dir).get().limitUnit, "KB", "the choice is saved");
 });
