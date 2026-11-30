@@ -981,70 +981,40 @@ class Manager extends EventEmitter {
     }
   }
 
+  // Each picked track as an .srt in the parts folder, cut to the clip. Subtitle links expire, so
+  // they are looked up when needed, and once per job afresh. A track that still fails is left out
+  // and named in j.note: the video matters more than its subtitles.
   async fetchSubtitles(j, rt) {
     const parts = this.partsDir();
-    const isAbort = (e) => rt.ctrl.signal.aborted || e instanceof AbortError || e?.name === "AbortError";
-    const loadTracks = async (fresh) => {
-      const { info } = await this.cache.get(j.url, fresh ? { fresh: true } : undefined);
-      if (rt.ctrl.signal.aborted) throw new AbortError();
-      return subtitles.tracks(info);
-    };
-    let list;
     let refreshed = false;
-    try {
-      list = await loadTracks(false);
-    } catch (e) {
-      if (isAbort(e)) throw new AbortError();
-      j.note = missedNote(j.subtitles);
-      return [];
-    }
-    const refreshTracks = async () => {
-      if (refreshed) return false;
-      refreshed = true;
-      try {
-        list = await loadTracks(true);
-        return true;
-      } catch (e) {
-        if (isAbort(e)) throw new AbortError();
-        return false;
-      }
-    };
+    const lookUp = async (id, fresh) => subtitles.tracks((await this.cache.get(j.url, { fresh })).info).find((t) => t.id === id);
     const ready = [];
     const skipped = [];
     for (const [k, s] of j.subtitles.entries()) {
       let raw = "";
-      let ok = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        let track = list.find((t) => t.id === s.id);
-        if (!track && await refreshTracks()) track = list.find((t) => t.id === s.id);
-        if (!track) break;
-        raw = path.join(parts, `${j.id}.sub.${k}.${track.ext}`);
-        try {
-          await fetchFile(track.url, raw, rt.ctrl.signal);
-          ok = true;
-          break;
-        } catch (e) {
-          removeQuietly(raw);
-          if (isAbort(e)) throw new AbortError();
-          if ((e?.status && !STALE_LINK.has(e.status)) || !(await refreshTracks())) break;
-        }
-      }
-      if (!ok) {
-        skipped.push(s);
-        continue;
-      }
-      const srt = path.join(parts, `${j.id}.sub.${k}.out.srt`);
+      const fetchTrack = async (track) => {
+        if (!track) throw new Error("This video no longer lists the track");
+        raw = path.join(parts, `${j.id}.sub.${k}.in.${track.ext}`);
+        await fetchFile(track.url, raw, rt.ctrl.signal);
+      };
+      const srt = path.join(parts, `${j.id}.sub.${k}.srt`);
       try {
+        try {
+          await fetchTrack(await lookUp(s.id, false));
+        } catch (e) {
+          if (rt.ctrl.signal.aborted || refreshed || (e.status && !STALE_LINK.has(e.status))) throw e;
+          refreshed = true;
+          await fetchTrack(await lookUp(s.id, true));
+        }
         await this.ffmpeg(subtitles.convertArgs(raw, srt, j.clip), j, rt);
-      } catch (e) {
+        ready.push({ ...s, file: srt });
+      } catch {
         removeQuietly(srt);
-        if (isAbort(e)) throw new AbortError();
+        if (rt.ctrl.signal.aborted) throw new AbortError();
         skipped.push(s);
-        continue;
       } finally {
-        removeQuietly(raw);
+        if (raw) removeQuietly(raw);
       }
-      ready.push({ ...s, file: srt });
     }
     j.note = skipped.length ? missedNote(skipped) : "";
     return ready;
@@ -1190,15 +1160,13 @@ class Manager extends EventEmitter {
       if (st.path && this.isPartsDir(path.dirname(st.path))) removeQuietly(st.path);
       delete st.headers; // they can hold the browser's cookies and are not needed any more
     }
-    const parts = path.join(this.dataDir, "parts");
-    if (this.isPartsDir(parts)) {
-      let subNames = [];
+    if (j.subtitles?.length) {
+      const parts = path.join(this.dataDir, "parts");
+      let names = [];
       try {
-        subNames = fs.readdirSync(parts);
+        names = fs.readdirSync(parts);
       } catch {}
-      for (const n of subNames) {
-        if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
-      }
+      for (const n of names) if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
     }
     if (j.mode !== "ytdlp") return;
     // yt-dlp names its temp files after the output name, so keep those of other unfinished jobs.
