@@ -108,6 +108,8 @@ async function probe(st, signal) {
  * A stream with an offset holds only st.size bytes of the remote file, from st.offset on,
  * such as a few files out of a ZIP archive. It must come with its size and ranges set.
  * opts: connections, signal, onBytes(n), refresh() -> Promise that updates st.url/headers.
+ * throttle(n, signal) -> Promise is optional. A connection awaits it after each chunk it wrote, so a
+ * speed limit holds the connection back without touching the segments.
  */
 async function downloadStream(st, opts) {
   const { signal } = opts;
@@ -330,6 +332,7 @@ function runWorkers(st, fh, opts) {
               slot.secs += (now - mark) / 1000;
               mark = now;
             }
+            await opts.throttle?.(buf.length, local.signal);
           }
           if (seg.pos === before && seg.pos <= seg.end) throw new Error("The server sent no data");
           attempts = 0;
@@ -353,7 +356,7 @@ function runWorkers(st, fh, opts) {
 // For servers without Range support: one connection, restarts from zero.
 // st.partial stays set until the body has ended, so a stopped download is
 // never taken for a finished one.
-async function single(st, { signal, onBytes }) {
+async function single(st, { signal, onBytes, throttle }) {
   st.partial = true;
   st.segments = [{ start: 0, end: st.size ? st.size - 1 : Number.MAX_SAFE_INTEGER, pos: 0 }];
   // Without a Range header fetch asks for gzip and unpacks it, which changes the file.
@@ -372,6 +375,7 @@ async function single(st, { signal, onBytes }) {
       if (!out.write(Buffer.from(chunk))) await Promise.race([new Promise((r) => out.once("drain", r)), failed]);
       st.segments[0].pos += chunk.byteLength;
       onBytes(chunk.byteLength);
+      await throttle?.(chunk.byteLength, signal);
     }
   } catch (e) {
     if (writeError) throw writeError;

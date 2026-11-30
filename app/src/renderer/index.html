@@ -162,6 +162,25 @@
               </span>
               <input type="checkbox" class="switch" name="allNetworks">
             </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Limit download speed</span>
+                <span class="field-help">Caps all downloads together so calls and games stay smooth.</span>
+              </span>
+              <input type="checkbox" class="switch" name="limitOn">
+            </label>
+            <div class="field">
+              <span class="field-text">
+                <span class="field-label" id="speedLimitLabel">Speed limit</span>
+              </span>
+              <div class="rate-pair" role="group" aria-labelledby="speedLimitLabel">
+                <input type="number" class="rate-input" name="speedLimit" min="1" step="any" aria-label="Speed limit">
+                <select class="rate-unit" name="limitUnit" aria-label="Speed limit unit">
+                  <option value="KB">KB/s</option>
+                  <option value="MB">MB/s</option>
+                </select>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -313,6 +332,23 @@
       </div>
     </section>
   </div>
+</dialog>
+
+<dialog class="limit-dialog" id="limitDialog" aria-labelledby="limitTitle">
+  <form method="dialog" class="limit-form" id="limitForm" novalidate>
+    <h2 class="limit-title" id="limitTitle">Limit this download</h2>
+    <div class="rate-pair">
+      <input type="number" class="rate-input" name="speedLimit" min="1" step="any" aria-label="Speed limit">
+      <select class="rate-unit" name="limitUnit" aria-label="Speed limit unit">
+        <option value="KB">KB/s</option>
+        <option value="MB">MB/s</option>
+      </select>
+    </div>
+    <div class="limit-actions">
+      <button type="button" class="btn ghost" id="limitClear">No limit</button>
+      <button type="submit" class="btn primary" id="limitApply">Apply</button>
+    </div>
+  </form>
 </dialog>
 
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>

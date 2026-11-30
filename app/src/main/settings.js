@@ -8,6 +8,9 @@ const DEFAULTS = {
   connections: 8, // connections per file
   maxActive: 3, // downloads running at the same time
   allNetworks: false, // spreads each file across every internet connection; off by default since it bypasses a VPN
+  limitOn: false, // caps all downloads together at speedLimit
+  speedLimit: 5 * 1024 * 1024, // bytes per second, shown when the user turns the limit on
+  limitUnit: "MB", // "KB" or "MB", the unit the user picked. Only for display; 1 KB is 1024 bytes
   organize: true, // put files in MP3, M4A, 720p, 1080p ... folders
   showOnStart: true, // bring the window up when the extension starts a download
   closeToTray: true,
@@ -18,7 +21,7 @@ const DEFAULTS = {
   extensionSetup: false, // the Chrome extension step was shown once (also to people updating from 2.0)
 };
 
-const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
+const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
 
 class Settings extends EventEmitter {
   constructor(dir) {

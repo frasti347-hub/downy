@@ -339,6 +339,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   handle("pause", (id) => manager.pause(id));
   handle("resume", (id) => manager.resume(id));
+  handle("limit", (id, rate) => manager.setLimit(String(id), Number(rate)));
   handle("pause-all", () => manager.pauseAll());
   handle("resume-all", () => manager.resumeAll());
   handle("cancel", (id) => manager.cancel(id));

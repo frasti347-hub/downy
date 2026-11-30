@@ -612,7 +612,11 @@ function renderStatus(view, est) {
   $("statusLabel").textContent = label;
   if ($("statusBig").textContent !== big) $("statusBig").textContent = big;
   const sub = [];
-  if (state.speed && live.length) sub.push(`${size(state.speed)}/s`);
+  if (state.speed && live.length) {
+    sub.push(state.settings?.limitOn
+      ? `${size(state.speed)}/s, limit ${size(state.settings.speedLimit)}/s`
+      : `${size(state.speed)}/s`);
+  }
   if (togo) sub.push(`${some ? "at least " : ""}${size(togo)} to go`);
   $("statusSub").textContent = sub.join(", ");
 
@@ -1083,7 +1087,15 @@ function rowDetails(d) {
     parts.push(`${Math.floor(d.progress * 100)}%`);
   }
   if (d.status === "paused" && !(d.kind === "file" && d.resumable === false)) parts.push("Resumes where it stopped");
+  if (d.limit) parts.push(`Limited to ${size(d.limit)}/s`);
   return parts.join(", ");
+}
+
+function effectiveLimit(d) {
+  const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+  const p = d.limit || 0;
+  if (p && g) return Math.min(p, g);
+  return p || g;
 }
 
 // A running or paused file: picture, name, speed and time left, and its pixel bar.
@@ -1123,6 +1135,15 @@ function updateRow(r, d) {
   if (d.status === "downloading") {
     rate.push(el("b", "", d.speed ? `${size(d.speed)}/s` : d.indeterminate ? "Fetching the clip" : "Connecting"));
     if (d.speed) rate.push(el("span", "", eta(d.eta)));
+    const cap = effectiveLimit(d);
+    if (cap) {
+      const chip = el("span", "limit-chip", `Limit ${size(cap)}/s`);
+      const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+      chip.title = d.limit && (!g || d.limit <= g)
+        ? `This download is capped at ${size(cap)}/s`
+        : `All downloads share a ${size(cap)}/s limit`;
+      rate.push(chip);
+    }
   } else rate.push(el("span", "", statusLine(d)[1]));
   r.rate.replaceChildren(...rate);
   r.rate.title = rowDetails(d);
@@ -1222,6 +1243,7 @@ function updateMini(r, d, ctx) {
       r.state.title = d.status === "error" ? text : "";
     }
   }
+  if (d.status === "queued") r.state.title = d.limit ? rowDetails(d) : "";
 
   const sz = FAILED.has(d.status) ? "" : d.expected ? size(d.expected) : "";
   if (r.size.textContent !== sz) r.size.textContent = sz;
@@ -1253,12 +1275,15 @@ function renderActions(r, d) {
       a.push(top);
     }
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "downloading") {
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "paused") {
     a.push(actionButton("Resume", "play", () => call(downy.resume, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "error") {
     a.push(textButton("Retry", "retry", () => call(downy.resume, id)));
@@ -1816,6 +1841,30 @@ function flash(id) {
 // --------------------------------------------------------------- settings
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
+const RATE_UNITS = { KB: 1024, MB: 1048576 };
+const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
+
+let limitTargetId = null;
+
+function openLimitDialog(id) {
+  const d = state.downloads.find((x) => x.id === id);
+  if (!d) return;
+  limitTargetId = id;
+  const form = $("limitForm");
+  const speedIn = form.elements.speedLimit;
+  const unitSel = form.elements.limitUnit;
+  if (d.limit) {
+    const unit = d.limit >= RATE_UNITS.MB ? "MB" : "KB";
+    speedIn.value = formatRateValue(d.limit, unit);
+    unitSel.value = unit;
+  } else {
+    speedIn.value = "1";
+    unitSel.value = "MB";
+  }
+  $("limitDialog").showModal();
+  speedIn.focus();
+  speedIn.select();
+}
 
 function renderSettings() {
   const s = state.settings;
@@ -1825,7 +1874,14 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of ["organize", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  const unit = s.limitUnit === "KB" ? "KB" : "MB";
+  const speedIn = f.elements.speedLimit;
+  const unitSel = f.elements.limitUnit;
+  if (document.activeElement !== speedIn) speedIn.value = formatRateValue(s.speedLimit, unit);
+  unitSel.value = unit;
+  speedIn.disabled = !s.limitOn;
+  unitSel.disabled = !s.limitOn;
   roll(f.elements.connections, s.connections);
   roll(f.elements.maxActive, s.maxActive);
   for (const b of f.querySelectorAll("[data-step]")) {
@@ -2031,6 +2087,7 @@ async function finishExtensionStep() {
 async function saveSetting(patch) {
   state.settings = await call(downy.setSettings, patch);
   renderSettings();
+  render();
   defaultHint();
 }
 
@@ -2171,6 +2228,36 @@ function wire() {
     if (e.target === dialog) dialog.close();
   });
   $("openSettings").onclick = openSettings;
+
+  const limitDialog = $("limitDialog");
+  const limitForm = $("limitForm");
+  limitDialog.addEventListener("click", (e) => {
+    if (e.target === limitDialog) limitDialog.close();
+  });
+  $("limitClear").onclick = async () => {
+    if (!limitTargetId) return;
+    try {
+      await call(downy.setLimit, limitTargetId, 0);
+      limitDialog.close();
+    } catch {}
+  };
+  limitForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!limitTargetId) return;
+    const speedIn = limitForm.elements.speedLimit;
+    const unitSel = limitForm.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const unit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      speedIn.focus();
+      speedIn.select();
+      return;
+    }
+    try {
+      await call(downy.setLimit, limitTargetId, Math.round(value * RATE_UNITS[unit]));
+      limitDialog.close();
+    } catch {}
+  });
   const chooseFolder = async () => {
     state.settings = await call(downy.chooseFolder);
     renderSettings();
@@ -2217,9 +2304,30 @@ function wire() {
     showExtensionStep("settings");
   };
   const form = $("settingsForm");
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of ["organize", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
+  const saveRate = () => {
+    const speedIn = form.elements.speedLimit;
+    const unitSel = form.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const limitUnit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
+      speedIn.value = formatRateValue(state.settings.speedLimit, savedUnit);
+      unitSel.value = savedUnit;
+      return;
+    }
+    saveSetting({ speedLimit: Math.round(value * RATE_UNITS[limitUnit]), limitUnit });
+  };
+  form.elements.speedLimit.addEventListener("change", saveRate);
+  form.elements.limitUnit.addEventListener("change", saveRate);
+  form.elements.speedLimit.addEventListener("keydown", (e) => {
+    // Keep Enter from submitting the dialog form and closing Settings.
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    e.target.blur();
+  });
   for (const b of form.querySelectorAll("[data-step]")) {
     b.onclick = () => {
       const key = b.dataset.step;
@@ -2235,6 +2343,7 @@ function wire() {
   downy.onSettings((s) => {
     state.settings = s;
     renderSettings();
+    render();
   });
   downy.onInstall((st) => {
     state.install = st;

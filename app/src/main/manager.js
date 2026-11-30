@@ -9,6 +9,8 @@ const { EventEmitter } = require("events");
 const tools = require("./tools");
 const { buildOptions, isYoutubeUrl, TTL: INFO_TTL } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
+const { Limiter, tightest } = require("./limiter");
+const { LIMITS } = require("./settings");
 const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
@@ -136,6 +138,9 @@ class Manager extends EventEmitter {
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
+    // Caps all downloads together. A download with a limit of its own also has a Limiter of its own, in its runtime.
+    this.limit = new Limiter(this.globalRate());
+    settings.on?.("change", () => this.limitsChanged());
     this.load();
     this.sweepParts();
     this.ticker = setInterval(() => this.tick(), 500);
@@ -221,6 +226,7 @@ class Manager extends EventEmitter {
       created: j.created, finished: j.finished, order: j.order, mode: j.mode, phase: j.phase || "",
       stream: current ? { role: current.role, index: shown.indexOf(current) + 1, count: shown.length } : null,
       clip: j.clip || null,
+      limit: j.limit || 0,
       // yt-dlp cuts a clip out with ffmpeg and prints one progress line at the very end, so the bar has nothing to show until then.
       indeterminate: j.mode === "ytdlp" && !!j.clip && j.status === "downloading" && !j.downloaded,
       segments, connections: segments.filter((s) => s.live).length || (rt?.proc ? this.settings.get().connections : 0),
@@ -410,6 +416,49 @@ class Manager extends EventEmitter {
   resumeAll() {
     const paused = [...this.jobs.values()].filter((j) => j.status === "paused").sort(byOrder);
     for (const j of paused) this.resume(j.id);
+  }
+
+  // ------------------------------------------------------------ speed limit
+
+  // The Settings cap in bytes per second, or 0 for none.
+  globalRate() {
+    const s = this.settings.get();
+    return s.limitOn ? s.speedLimit : 0;
+  }
+
+  limitsChanged() {
+    this.limit.setRate(this.globalRate());
+    for (const j of this.jobs.values()) if (j.mode === "ytdlp") this.retune(j);
+  }
+
+  // rate is bytes per second for this one download. 0 removes its limit. It applies to a running download at once.
+  setLimit(id, rate) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    const n = Math.round(Number(rate));
+    const [lo, hi] = LIMITS.speedLimit;
+    j.limit = Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : 0;
+    this.runtime.get(id)?.limiter?.setRate(j.limit);
+    this.retune(j);
+    this.save();
+    this.changed();
+  }
+
+  // yt-dlp applies --limit-rate to each of its -N fragment threads, so the cap is split between them.
+  // A clip is cut by ffmpeg, which ignores the option, so it gets none.
+  ytdlpRate(j, connections) {
+    const cap = j.clip ? 0 : tightest(j.limit, this.limit.rate);
+    return cap ? Math.max(1, Math.floor(cap / Math.max(1, connections))) : 0;
+  }
+
+  // yt-dlp cannot change its rate while it runs. When the running process has the wrong one, stop only the
+  // process. Its close handler starts it again, and it carries on from its .part and fragment files like after a pause.
+  retune(j) {
+    const rt = this.runtime.get(j.id);
+    if (!rt?.proc || j.mode !== "ytdlp" || j.status !== "downloading" || rt.ctrl.signal.aborted) return;
+    if (this.ytdlpRate(j, rt.ytConns) === rt.ytRate) return;
+    rt.respawn = true;
+    killTree(rt.proc);
   }
 
   // --------------------------------------------------------------- queue order
@@ -827,6 +876,7 @@ class Manager extends EventEmitter {
     // Links from YouTube expire after a few hours, so a download resumed later needs fresh ones.
     if (j.kind !== "file" && j.streams.some((st) => !streamDone(st) && linkExpired(st.url))) await this.refreshUrls(j);
     await this.planClip(j, rt);
+    rt.limiter = new Limiter(j.limit || 0);
     const routes = this.settings.get().allNetworks ? await detectRoutes() : null;
     if (rt.ctrl.signal.aborted) throw new AbortError();
     const refreshRoute = j.kind === "file" ? undefined : (route) => this.refreshUrls(j, route);
@@ -838,6 +888,10 @@ class Manager extends EventEmitter {
         connections: this.settings.get().connections,
         signal: rt.ctrl.signal,
         onBytes: (n) => (rt.bytes += n),
+        throttle: async (n, signal) => {
+          await rt.limiter.take(n, signal);
+          await this.limit.take(n, signal);
+        },
         refresh: () => this.refreshUrls(j),
         routes,
         refreshRoute,
@@ -973,6 +1027,8 @@ class Manager extends EventEmitter {
       }
       if (rt.ctrl.signal.aborted) throw new AbortError();
     }
+    rt.ytConns = s.connections;
+    rt.ytRate = this.ytdlpRate(j, s.connections);
     // yt-dlp would otherwise load a yt-dlp.conf from the save folder given to -P,
     // where anything that downloads into that folder could have put one.
     const args = [
@@ -989,6 +1045,7 @@ class Manager extends EventEmitter {
     if (j.clip) args.push("--download-sections", `*${j.clip.start}-${j.clip.end}`);
     if (j.kind === "mp3") args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
     if (j.kind === "audio" && j.streams?.[0]?.ext !== "m4a") args.push("-x", "--audio-format", "m4a");
+    if (rt.ytRate) args.push("--limit-rate", String(rt.ytRate));
     // The info file is the value of --load-info-json. A page URL goes last, after "--",
     // so yt-dlp reads it as a URL even if it starts with "-".
     if (infoFile) args.push("--load-info-json", infoFile);
@@ -1006,10 +1063,12 @@ class Manager extends EventEmitter {
           const m = PROGRESS_RE.exec(line);
           if (m) {
             const done = Number(m[1]) || 0;
+            // yt-dlp's bytes pass outside the limiter, so they are charged to it and the other downloads make room.
+            // The first reading of a part is not charged, since a resumed part starts with the bytes already on disk.
             if (m[6] !== partId) {
               partDone += partBytes;
               partId = m[6];
-            }
+            } else this.limit.charge(done - partBytes);
             partBytes = done;
             j.downloaded = partDone + done;
             j.speed = Number(m[4]) || 0;
@@ -1027,7 +1086,10 @@ class Manager extends EventEmitter {
       proc.on("close", (code) => {
         rt.proc = null;
         if (rt.ctrl.signal.aborted || j.pausing || j.cancelling) reject(new AbortError());
-        else if (code === 0) resolve();
+        else if (rt.respawn && code !== 0) {
+          rt.respawn = false;
+          this.runYtdlp(j, rt).then(resolve, reject);
+        } else if (code === 0) resolve();
         else reject(new Error(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.pop() || "yt-dlp failed"));
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
