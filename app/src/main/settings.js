@@ -12,6 +12,8 @@ const DEFAULTS = {
   speedLimit: 5 * 1024 * 1024, // bytes per second, shown when the user turns the limit on
   limitUnit: "MB", // "KB" or "MB", the unit the user picked. Only for display; 1 KB is 1024 bytes
   organize: true, // put files in MP3, M4A, 720p, 1080p ... folders
+  subtitleFiles: false, // save subtitles as .srt files beside the video instead of embedding them
+  subtitleLangs: [], // languages picked for earlier videos, ticked again on the next one
   showOnStart: true, // bring the window up when the extension starts a download
   closeToTray: true,
   openAtLogin: false,
@@ -22,6 +24,7 @@ const DEFAULTS = {
 };
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10], speedLimit: [1024, 1024 ** 4] };
+const LIST_MAX = 20; // entries kept in a list setting
 
 class Settings extends EventEmitter {
   constructor(dir) {
@@ -51,6 +54,9 @@ class Settings extends EventEmitter {
         const [lo, hi] = LIMITS[k];
         const n = Math.round(Number(v));
         if (Number.isFinite(n)) next[k] = Math.min(hi, Math.max(lo, n));
+      } else if (Array.isArray(DEFAULTS[k])) {
+        // The newest entries are last, so a full list drops the oldest.
+        if (Array.isArray(v)) next[k] = v.filter((x) => typeof x === "string").slice(-LIST_MAX);
       } else if (typeof v === "string" && v.trim()) next[k] = v.trim();
     }
     this.values = next;

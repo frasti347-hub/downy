@@ -12,6 +12,7 @@ const { Installer } = require("./installer");
 const { Prompts } = require("./prompt");
 const { parseClip } = require("./clip");
 const { readZip, zipView, chooseEntries } = require("./zip");
+const subtitles = require("./subtitles");
 const { fromApp, lockDown } = require("./guard");
 const { testVar } = require("./dev");
 
@@ -204,7 +205,8 @@ if (!app.requestSingleInstanceLock()) {
       if (d.batch || !settings.get().notify || !Notification.isSupported()) return;
       // A folder the user picked outside the download folder ("Other") goes by its own name.
       const where = d.dir === "Other" ? path.basename(path.dirname(d.filepath)) : (d.dir || d.folder).replace(/\//g, " / ");
-      const n = new Notification({ title: "Download saved", body: `${d.title}\nSaved to ${where}`, icon: path.join(ASSETS, "icon.png") });
+      const body = [d.title, `Saved to ${where}`, d.note].filter(Boolean).join("\n");
+      const n = new Notification({ title: "Download saved", body, icon: path.join(ASSETS, "icon.png") });
       n.on("click", () => reveal(d.id));
       n.show();
     });
@@ -318,7 +320,13 @@ if (!app.requestSingleInstanceLock()) {
     const list = playlistUrl(url);
     if (list && !isSingleVideo(url)) return { list };
     const { info } = await cache.get(url);
-    return { title: info.title, thumbnail: info.thumbnail, duration: info.duration, channel: info.channel || info.uploader, options: publicOptions(buildOptions(info)), storyboard: storyboard(info), list };
+    const tracks = subtitles.tracks(info);
+    return {
+      title: info.title, thumbnail: info.thumbnail, duration: info.duration, channel: info.channel || info.uploader,
+      options: publicOptions(buildOptions(info)), storyboard: storyboard(info), list,
+      subtitles: subtitles.publicTracks(tracks),
+      subtitlePick: subtitles.preselect(tracks, settings.get().subtitleLangs),
+    };
   });
   // Read again each time the picker opens, so a playlist that grew since the last look shows its new videos.
   handle("playlist", async (url) => {
@@ -334,10 +342,11 @@ if (!app.requestSingleInstanceLock()) {
     const { batch } = manager.addPlaylist(await cache.listing(list), ids, qualityId);
     return { batch };
   });
-  handle("download", (url, option, clip) => {
+  handle("download", (url, option, clip, subs) => {
     if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");
     if (typeof option !== "string") throw new Error("Pick a format first");
-    return manager.add(url, option, {}, clip);
+    const valid = Array.isArray(subs) && subs.every((x) => typeof x === "string") ? subs : undefined;
+    return manager.add(url, option, {}, clip, valid);
   });
   // Says whether a time range can be used for a video that is duration seconds long.
   handle("clip:check", (raw, duration) => parseClip(raw, Number(duration) || 0));
