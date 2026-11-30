@@ -2,7 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, Notification, nativeImage, clipboard } = require("electron");
 const tools = require("./tools");
-const { InfoCache, isYoutubeUrl, isHttpUrl, buildOptions, publicOptions, storyboard } = require("./formats");
+const { InfoCache, isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, quality, publicQualities, buildOptions, publicOptions, storyboard } = require("./formats");
 const { Settings } = require("./settings");
 const { Manager } = require("./manager");
 const { startServer, PORT } = require("./server");
@@ -102,6 +102,15 @@ if (!app.requestSingleInstanceLock()) {
     win.show();
     win.focus();
     if (focusId) win.webContents.send("focus-download", focusId);
+  }
+
+  // Opens the playlist picker for a link the extension sent. A window that was just created
+  // has no page to receive it yet.
+  function showPlaylist(url) {
+    show();
+    const send = () => win?.webContents.send("playlist", url);
+    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+    else send();
   }
 
   function reveal(id, select = true) {
@@ -220,7 +229,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     try {
-      await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen } });
+      await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen, playlist: showPlaylist } });
     } catch (e) {
       dialog.showErrorBox("Downy could not start its helper",
         `Port ${PORT} is in use. If the old Python helper is running, close it (end pythonw.exe in Task Manager) and start Downy again.\n\n${e.message}`);
@@ -304,8 +313,26 @@ if (!app.requestSingleInstanceLock()) {
   handle("update:restart", () => restartToUpdate());
   handle("formats", async (url) => {
     if (!isYoutubeUrl(url)) throw new Error("Paste a YouTube link, such as youtube.com/watch?v=...");
+    // A playlist or channel link has no video to read formats from, so it goes to the playlist picker.
+    // A video inside a playlist stays a video, and says which playlist it is in.
+    const list = playlistUrl(url);
+    if (list && !isSingleVideo(url)) return { list };
     const { info } = await cache.get(url);
-    return { title: info.title, thumbnail: info.thumbnail, duration: info.duration, channel: info.channel || info.uploader, options: publicOptions(buildOptions(info)), storyboard: storyboard(info) };
+    return { title: info.title, thumbnail: info.thumbnail, duration: info.duration, channel: info.channel || info.uploader, options: publicOptions(buildOptions(info)), storyboard: storyboard(info), list };
+  });
+  // Read again each time the picker opens, so a playlist that grew since the last look shows its new videos.
+  handle("playlist", async (url) => {
+    const list = playlistUrl(url);
+    if (!list) throw new Error("That is not a YouTube playlist or channel");
+    return { ...(await cache.listing(list, { fresh: true })), qualities: publicQualities() };
+  });
+  handle("playlist:download", async (url, ids, qualityId) => {
+    const list = playlistUrl(url);
+    if (!list) throw new Error("That is not a YouTube playlist or channel");
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) throw new Error("Pick at least one video");
+    if (!quality(qualityId)) throw new Error("Pick a quality first");
+    const { batch } = manager.addPlaylist(await cache.listing(list), ids, qualityId);
+    return { batch };
   });
   handle("download", (url, option, clip) => {
     if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");

@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, quality, pickOption, TTL: INFO_TTL } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
 const { Limiter, tightest } = require("./limiter");
 const { LIMITS } = require("./settings");
@@ -124,6 +124,20 @@ function killTree(proc) {
   if (!proc || proc.exitCode !== null) return;
   if (process.platform === "win32") execFile("taskkill", ["/T", "/F", "/PID", String(proc.pid)], { windowsHide: true }, () => {});
   else proc.kill("SIGKILL");
+}
+
+// The fields a job takes from a video's info and the format chosen for it.
+function videoFields(url, entry, option, clip) {
+  const info = entry.info;
+  const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
+  return {
+    videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
+    height: option.height || null, label: option.label,
+    selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
+    mode: http ? "segmented" : "ytdlp",
+    streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
+    expected: clipEstimate(option.size || 0, clip, info.duration || 0), infoFile: entry.file,
+  };
 }
 
 class Manager extends EventEmitter {
@@ -329,21 +343,49 @@ class Manager extends EventEmitter {
     const entry = await this.cache.get(url);
     const option = buildOptions(entry.info).find((o) => o.id === optionId);
     if (!option) throw new Error("That format is not available for this video");
-    const info = entry.info;
-    const clip = parseClip(rawClip, info.duration || 0);
+    const clip = parseClip(rawClip, entry.info.duration || 0);
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-    const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
     const job = {
-      id, url, source: isYoutubeUrl(url) ? "youtube" : "video", videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
-      optionId, kind: option.kind, height: option.height || null, label: option.label, folder: option.folder,
-      selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
-      mode: http ? "segmented" : "ytdlp",
-      streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
-      expected: clipEstimate(option.size || 0, clip, info.duration || 0), downloaded: 0, speed: 0, eta: null,
-      status: "queued", error: "", filepath: "", created: Date.now(), finished: null, infoFile: entry.file,
+      id, url, source: isYoutubeUrl(url) ? "youtube" : "video", optionId, kind: option.kind, folder: option.folder,
+      ...videoFields(url, entry, option, clip),
+      downloaded: 0, speed: 0, eta: null, status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
     };
     if (clip) job.clip = clip;
     return job;
+  }
+
+  // A video of a playlist, before Downy has read its formats. `pick` is the quality chosen for the whole
+  // list, and run() turns it into streams once the file's turn comes, so adding 200 videos asks YouTube nothing.
+  // `sub` is the folder named after the playlist.
+  draftEntry(entry, qualityId, listTitle) {
+    const q = quality(qualityId);
+    if (!q) throw new Error("That quality is not available");
+    return {
+      id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), url: entry.url, source: "youtube", videoId: entry.id,
+      title: entry.title, thumbnail: entry.thumbnail, duration: entry.duration || 0,
+      pick: q.id, sub: safeName(listTitle), kind: q.kind, height: q.height || null, label: q.label, folder: q.folder,
+      selector: "", mode: "segmented", streams: [], expected: 0, downloaded: 0, speed: 0, eta: null,
+      status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
+    };
+  }
+
+  // The videos of a listing whose ids are picked, as one batch that runs one file at a time in the playlist's order.
+  addPlaylist(listing, ids, qualityId) {
+    const wanted = new Set(ids);
+    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title));
+    if (!drafts.length) throw new Error("Pick at least one video");
+    return this.commitBatch(drafts, {}, "one");
+  }
+
+  // Reads the video's formats and fills in what draftVideo() would have. The folder, kind and sub stay as
+  // drafted, so a video that lacks the height still lands with the others.
+  async resolvePick(j, rt) {
+    const entry = await this.cache.get(j.url);
+    if (rt.ctrl.signal.aborted) throw new AbortError();
+    const option = pickOption(buildOptions(entry.info), j.pick);
+    if (!option) throw new Error("This video has no format for the quality picked");
+    Object.assign(j, videoFields(j.url, entry, option, null));
+    this.saveSoon();
   }
 
   // A normal file download, from the browser extension or a pasted link.
@@ -767,6 +809,7 @@ class Manager extends EventEmitter {
     else {
       const root = j.source === "video" ? VIDEOS_DIR : YOUTUBE_DIR;
       rel = s.organize ? `${root}/${j.folder}` : root;
+      if (j.sub) rel += `/${j.sub}`;
     }
     return { abs: path.join(s.downloadDir, ...rel.split("/")), rel };
   }
@@ -799,6 +842,7 @@ class Manager extends EventEmitter {
   async run(j, rt) {
     try {
       if (j.kind !== "file" && !tools.find("ffmpeg")) throw new Error("ffmpeg was not found. Open Settings in Downy and click Install tools.");
+      if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
       if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
       else await this.runSegmented(j, rt);
       if (j.mode === "segmented") await this.postProcess(j, rt);

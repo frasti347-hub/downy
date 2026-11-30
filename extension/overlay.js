@@ -258,7 +258,20 @@
         items.push(b);
       }
       if (!info.options.length) items.push(el("div", "note", "No downloadable formats were found."));
+      if (this.video?.list) {
+        const b = el("button");
+        b.append(el("span", "n", ""), el("span", "label", "Whole playlist in Downy"), el("span", "size", ""));
+        b.addEventListener("click", () => this.openPlaylist(this.video.list));
+        items.push(el("div", "sep"), b);
+      }
       this.menu.replaceChildren(...items);
+    }
+
+    // Downy opens its playlist picker, where the videos and the quality are chosen.
+    async openPlaylist(url) {
+      const res = await send({ type: "playlist", url });
+      if (res?.ok) return this.closeMenu();
+      this.menu.replaceChildren(el("div", "note bad", res?.error || "Downy did not answer. Open the Downy app, then try again."));
     }
 
     async start(option) {

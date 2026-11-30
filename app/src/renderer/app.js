@@ -1596,6 +1596,7 @@ async function getFormats(url) {
       setHint(res.error, true, "alert");
       return;
     }
+    if (!res.data.options) return openPlaylist(res.data.list);
     state.picker = { url, info: res.data, trim: false, clip: null, error: "", run: Promise.resolve(), seq: 0 };
     renderPicker();
     defaultHint();
@@ -1685,6 +1686,7 @@ function renderPicker() {
     return;
   }
   if (state.picker.zip) return renderZip(p);
+  if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
   const head = el("div", "pick-head");
   const img = el("img");
@@ -1697,7 +1699,7 @@ function renderPicker() {
   trim.type = "button";
   trim.setAttribute("aria-expanded", String(state.picker.trim));
   trim.onclick = toggleTrim;
-  head.append(img, txt, trim);
+  head.append(img, txt, ...(info.list ? [playlistLink(info.list)] : []), trim);
 
   const groups = [
     ["Video", info.options.filter((o) => o.kind === "video")],
@@ -2358,6 +2360,10 @@ function wire() {
   downy.onExtension((x) => {
     state.extension = x;
     renderExtension();
+  });
+  downy.onPlaylist((url) => {
+    $("url").value = url;
+    openPlaylist(url);
   });
   downy.onFocus((id) => {
     state.folder = null;

@@ -1,6 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isYoutubeUrl, isHttpUrl, humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache } = require("../src/main/formats");
+const {
+  isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, parseListing, pickOption, QUALITIES, publicQualities,
+  humanSize, buildOptions, publicOptions, cookieFile, storyboard, InfoCache,
+} = require("../src/main/formats");
 const { tempDir } = require("./helpers");
 
 test("isYoutubeUrl accepts YouTube hosts and nothing that only looks like one", () => {
@@ -175,4 +178,208 @@ test("InfoCache keeps sourceAddress entries separate from the plain URL entry", 
     { url, sourceAddress: undefined },
     { url, sourceAddress: "10.0.0.2" },
   ]);
+});
+
+// ------------------------------------------------------------------ playlists
+
+const PL = "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";
+const LIST_URL = `https://www.youtube.com/playlist?list=${PL}`;
+
+test("playlistUrl names the playlist or the channel tab a link points at", () => {
+  const channel = "https://www.youtube.com/@3blue1brown";
+  const cases = [
+    [LIST_URL, LIST_URL],
+    [`https://m.youtube.com/playlist?list=${PL}&si=abc`, LIST_URL],
+    [`https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=${PL}&index=3`, LIST_URL],
+    [`https://youtu.be/dQw4w9WgXcQ?list=${PL}`, LIST_URL],
+    [`https://www.youtube.com/shorts/dQw4w9WgXcQ?list=${PL}`, LIST_URL],
+    ["https://www.youtube.com/@3blue1brown", `${channel}/videos`],
+    ["https://www.youtube.com/@3blue1brown/", `${channel}/videos`],
+    ["http://youtube.com/@3blue1brown/videos", `${channel}/videos`],
+    ["https://www.youtube.com/@3blue1brown/shorts", `${channel}/shorts`],
+    ["https://www.youtube.com/@3blue1brown/streams?view=2", `${channel}/streams`],
+    ["https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw", "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos"],
+    ["https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/shorts", "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/shorts"],
+    ["https://www.youtube.com/c/3blue1brown/videos", "https://www.youtube.com/c/3blue1brown/videos"],
+    ["https://www.youtube.com/user/3blue1brown", "https://www.youtube.com/user/3blue1brown/videos"],
+    ["https://www.youtube.com/@%E3%83%86%E3%82%B9%E3%83%88", "https://www.youtube.com/@%E3%83%86%E3%82%B9%E3%83%88/videos"],
+    // Not a playlist, or not a tab that lists videos.
+    ["https://www.youtube.com/@3blue1brown/about", null],
+    ["https://www.youtube.com/@3blue1brown/playlists", null],
+    ["https://www.youtube.com/@3blue1brown/community", null],
+    ["https://www.youtube.com/@3blue1brown/videos/extra", null],
+    ["https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/about", null],
+    ["https://www.youtube.com/channel", null],
+    ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", null],
+    ["https://youtu.be/dQw4w9WgXcQ", null],
+    ["https://www.youtube.com/playlist", null],
+    [`https://www.youtube.com/playlist?list=${PL}%26x`, null],
+    ["https://www.youtube.com/playlist?list=a/b", null],
+    ["https://www.youtube.com/", null],
+    ["https://youtu.be/@3blue1brown", null],
+    // Other sites and junk.
+    [`https://vimeo.com/playlist?list=${PL}`, null],
+    [`https://youtube.com.evil.example/playlist?list=${PL}`, null],
+    ["https://example.com/@3blue1brown", null],
+    ["not a url", null],
+    ["", null],
+    [undefined, null],
+  ];
+  for (const [url, want] of cases) assert.equal(playlistUrl(url), want, String(url));
+});
+
+test("isSingleVideo is true for one video and false for everything else", () => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    `https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=${PL}`,
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/dQw4w9WgXcQ",
+    `https://youtu.be/dQw4w9WgXcQ?list=${PL}`,
+    "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+    "https://www.youtube.com/live/dQw4w9WgXcQ",
+  ]) assert.equal(isSingleVideo(url), true, url);
+  for (const url of [
+    LIST_URL,
+    `https://www.youtube.com/watch?list=${PL}`,
+    "https://www.youtube.com/watch",
+    "https://www.youtube.com/@3blue1brown",
+    "https://www.youtube.com/@3blue1brown/live",
+    "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos",
+    "https://youtu.be/",
+    "https://vimeo.com/watch?v=12345",
+    "not a url",
+    undefined,
+  ]) assert.equal(isSingleVideo(url), false, String(url));
+});
+
+// What `yt-dlp --flat-playlist -J` prints for a playlist, cut down to the keys Downy reads.
+function flatVideo(id, title, duration, extra = {}) {
+  return {
+    title, thumbnails: [{ url: `https://i.ytimg.com/vi/${id}/hqdefault.jpg?sqp=x`, height: 94, width: 168 }], duration, view_count: 1,
+    channel_url: null, ie_key: "Youtube", id, _type: "url", url: `https://www.youtube.com/watch?v=${id}`, ...extra,
+  };
+}
+
+function flatPlaylist() {
+  return {
+    id: PL, title: "Popular Music Videos", channel: "Music", uploader: "Music", webpage_url: LIST_URL, _type: "playlist",
+    entries: [
+      flatVideo("fOT0BUpITw8", "BELLAKEO", 235),
+      flatVideo("priv00000001", "[Private video]", null),
+      flatVideo("del000000001", "[Deleted video]", null),
+      flatVideo("fOT0BUpITw8", "BELLAKEO again", 235),
+      { title: "Channel - Live", id: "UCYO_jab_esuFRV4b17AJtAw", _type: "playlist", thumbnails: [] },
+      { title: "Channel - Shorts", id: "UCYO_jab_esuFRV4b17AJtAw", _type: "url", ie_key: "YoutubeTab", url: "https://www.youtube.com/@x/shorts" },
+      flatVideo("aaaaaaaaaaa", "", 0),
+      flatVideo("short", "Id too short", 10),
+      flatVideo("live00000001", "Premiere", null, { live_status: "is_upcoming" }),
+      { id: "nokey0000001", title: "Watch link without a key", url: "https://www.youtube.com/watch?v=nokey0000001", duration: 61.4 },
+      { id: "other0000001", title: "Not a YouTube link", url: "https://vimeo.com/1" },
+      { id: "bad id/00001", title: "Slash in the id", ie_key: "Youtube" },
+      null,
+    ],
+  };
+}
+
+test("parseListing keeps the videos Downy can download, once each, in order", () => {
+  const listing = parseListing(flatPlaylist());
+  assert.deepEqual(listing.entries.map((e) => e.id), ["fOT0BUpITw8", "aaaaaaaaaaa", "live00000001", "nokey0000001"]);
+  assert.deepEqual(listing.entries[0], {
+    id: "fOT0BUpITw8", url: "https://www.youtube.com/watch?v=fOT0BUpITw8", title: "BELLAKEO", duration: 235,
+    thumbnail: "https://i.ytimg.com/vi/fOT0BUpITw8/mqdefault.jpg",
+  });
+  assert.equal(listing.entries[1].title, "aaaaaaaaaaa", "an empty title falls back to the id");
+  assert.equal(listing.entries[2].duration, 0, "a premiere has no length yet");
+  assert.equal(listing.entries[3].duration, 61);
+  assert.deepEqual({ id: listing.id, title: listing.title, url: listing.url, channel: listing.channel }, {
+    id: PL, title: "Popular Music Videos", url: LIST_URL, channel: "Music",
+  });
+});
+
+test("parseListing survives output with nothing in it", () => {
+  assert.deepEqual(parseListing({ id: "PLabc", entries: [] }), { id: "PLabc", title: "PLabc", url: "", channel: "", entries: [] });
+  assert.deepEqual(parseListing({ title: "A channel", uploader: "Someone" }).entries, []);
+  assert.equal(parseListing({ title: "A channel", uploader: "Someone" }).channel, "Someone");
+  for (const junk of [null, undefined, "x", 42, { entries: "no" }]) assert.deepEqual(parseListing(junk).entries, []);
+});
+
+test("pickOption gives the video height asked for, the next one down, or the lowest", () => {
+  const options = buildOptions(youtubeInfo()); // 2160, 1080, 720, 360 and the audio options
+  const id = (q) => pickOption(options, q)?.id;
+  assert.equal(id("v1080"), "v1080");
+  assert.equal(id("v720"), "v720");
+  assert.equal(id("v2160"), "v2160");
+  assert.equal(id("v1440"), "v1080", "nothing at 1440, so the next height down");
+  assert.equal(id("v480"), "v360");
+  assert.equal(id("v144"), "v360", "every option is taller, so the lowest");
+  assert.equal(id("m4a"), "m4a");
+  assert.equal(id("mp3"), "mp3");
+  assert.equal(id("v999"), undefined, "a quality Downy does not offer");
+  assert.equal(id("best"), undefined);
+});
+
+test("pickOption works for pages without heights, without audio and without formats", () => {
+  const unsized = buildOptions({ formats: [{ format_id: "hls", ext: "mp4", vcodec: "avc1", acodec: "mp4a", protocol: "m3u8_native" }] });
+  assert.equal(pickOption(unsized, "v720").id, "best");
+  assert.equal(pickOption(unsized, "m4a"), null);
+
+  const silent = buildOptions({ formats: [{ format_id: "18", ext: "mp4", height: 360, vcodec: "avc1", acodec: "mp4a", protocol: "https", url: "https://c/18" }] });
+  assert.equal(pickOption(silent, "v1080").id, "v360");
+  assert.equal(pickOption(silent, "mp3"), null);
+
+  const audioOnly = buildOptions({ formats: [{ format_id: "140", ext: "m4a", vcodec: "none", acodec: "mp4a.40.2", protocol: "https", url: "https://a/140" }] });
+  assert.equal(pickOption(audioOnly, "v720"), null);
+  assert.equal(pickOption(audioOnly, "m4a").id, "m4a");
+  assert.equal(pickOption([], "v720"), null);
+});
+
+test("every quality in the table reads the way the single picker words it", () => {
+  const options = new Map(buildOptions(youtubeInfo()).map((o) => [o.id, o]));
+  assert.deepEqual(QUALITIES.map((q) => q.id), ["v2160", "v1440", "v1080", "v720", "v480", "v360", "v240", "v144", "m4a", "mp3"]);
+  for (const q of QUALITIES) {
+    const o = options.get(q.id);
+    if (!o) continue;
+    assert.equal(q.kind, o.kind, q.id);
+    assert.equal(q.folder, o.folder, q.id);
+    // 1080p in this fixture is a 60 fps format, which the single picker words differently.
+    if (q.id !== "v1080") assert.equal(q.label, o.label, q.id);
+  }
+  assert.equal(QUALITIES.find((q) => q.id === "v1080").label, "MP4 file, quality 1080p HD");
+  assert.deepEqual(publicQualities().find((q) => q.id === "mp3"), { id: "mp3", kind: "mp3", label: "MP3 audio only", folder: "MP3" });
+  assert.equal(options.get("m4a").label, "M4A audio only");
+});
+
+test("listing reads a playlist once for the same link, also when asked together", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  const runs = [];
+  cache.extract = async (url, _cookies, _address, flat) => {
+    runs.push({ url, flat });
+    return flatPlaylist();
+  };
+  const [a, b] = await Promise.all([cache.listing(LIST_URL), cache.listing(LIST_URL)]);
+  assert.equal(a, b);
+  assert.equal(a.entries.length, 4);
+  assert.equal(await cache.listing(LIST_URL), a);
+  assert.deepEqual(runs, [{ url: LIST_URL, flat: true }]);
+
+  await cache.listing("https://www.youtube.com/@3blue1brown/videos");
+  assert.equal(runs.length, 2);
+  const again = await cache.listing(LIST_URL, { fresh: true });
+  assert.equal(runs.length, 3);
+  assert.notEqual(again, a);
+  assert.equal(await cache.listing(LIST_URL), again);
+
+  await assert.rejects(cache.listing("file:///C:/Windows/win.ini"), /http and https/);
+});
+
+test("a failed listing is not remembered", async (t) => {
+  const cache = new InfoCache(tempDir(t));
+  let fail = true;
+  cache.extract = async () => {
+    if (fail) throw new Error("Private playlist");
+    return flatPlaylist();
+  };
+  await assert.rejects(cache.listing(LIST_URL), /Private playlist/);
+  fail = false;
+  assert.equal((await cache.listing(LIST_URL)).entries.length, 4);
 });

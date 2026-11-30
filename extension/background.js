@@ -97,6 +97,7 @@ async function handle(msg) {
     case "resume": return call("/api/resume", { id: msg.id });
     case "open": return call("/api/open", { id: msg.id, select: msg.select !== false });
     case "manager": return call("/api/show", { id: msg.id || "" });
+    case "playlist": return call("/api/playlist", { url: msg.url });
   }
   throw new Error("Unknown request");
 }
