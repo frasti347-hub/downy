@@ -95,7 +95,7 @@ function applySingle() {
 }
 
 function paintSubs(e) {
-  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => t.name);
+  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
   $("subsLabel").replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
 }
 

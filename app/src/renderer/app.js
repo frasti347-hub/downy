@@ -1604,7 +1604,7 @@ function subsControl(tracks, picked) {
   sum.append(arrow, label, el("span", "subs-hint", "Video formats only"));
   const list = el("div", "subs-list");
   const updateSummary = () => {
-    const names = tracks.filter((t) => picked.has(t.id)).map((t) => t.name);
+    const names = tracks.filter((t) => picked.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
     label.replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
   };
   let autoShown = false;
