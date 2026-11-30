@@ -1454,7 +1454,7 @@ async function getFormats(url) {
       setHint(res.error, true, "alert");
       return;
     }
-    state.picker = { url, info: res.data, trim: false, clip: null, error: "", run: Promise.resolve(), seq: 0 };
+    state.picker = { url, info: res.data, trim: false, clip: null, error: "", run: Promise.resolve(), seq: 0, subs: new Set(res.data.subtitlePick || []) };
     renderPicker();
     defaultHint();
   } finally {
@@ -1563,6 +1563,7 @@ function renderPicker() {
   ];
   const parts = [head];
   if (state.picker.trim) parts.push(clipRow());
+  if (info.subtitles?.length) parts.push(subsControl(info.subtitles, state.picker.subs));
   for (const [name, opts] of groups) {
     if (!opts.length) continue;
     parts.push(el("div", "pick-group", name));
@@ -1591,6 +1592,42 @@ function renderPicker() {
     return;
   }
   p.querySelector(".pick")?.focus();
+}
+
+// Compact language picker shown above the format buttons; applies to video formats only.
+function subsControl(tracks, picked) {
+  const box = el("details", "subs");
+  const sum = el("summary", "subs-sum");
+  const arrow = el("span", "subs-arrow");
+  arrow.setAttribute("aria-hidden", "true");
+  const label = el("span", "subs-label");
+  sum.append(arrow, label, el("span", "subs-hint", "Video formats only"));
+  const list = el("div", "subs-list");
+  const updateSummary = () => {
+    const names = tracks.filter((t) => picked.has(t.id)).map((t) => t.name);
+    label.replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
+  };
+  let autoShown = false;
+  for (const t of tracks) {
+    if (t.auto && !autoShown) {
+      autoShown = true;
+      list.append(el("div", "subs-group", "Auto-generated"));
+    }
+    const row = el("label", "subs-item");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = picked.has(t.id);
+    cb.onchange = () => {
+      if (cb.checked) picked.add(t.id);
+      else picked.delete(t.id);
+      updateSummary();
+    };
+    row.append(cb, el("span", "", t.name));
+    list.append(row);
+  }
+  updateSummary();
+  box.append(sum, list);
+  return box;
 }
 
 // The trimmer over the video. The app checks the range, so there is one parser.
@@ -1652,10 +1689,11 @@ async function startDownload(option) {
   await p.run;
   if (state.picker !== p || p.error) return;
   const { url, clip } = p;
+  const subs = p.info.subtitles?.length ? [...p.subs] : undefined;
   closePicker();
   $("url").value = "";
   try {
-    const d = await call(downy.download, url, option.id, clip);
+    const d = await call(downy.download, url, option.id, clip, subs);
     state.tab = "downloads";
     state.folder = null;
     flash(d.id);
@@ -1708,7 +1746,7 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
   roll(f.elements.connections, s.connections);
   roll(f.elements.maxActive, s.maxActive);
   for (const b of f.querySelectorAll("[data-step]")) {
@@ -2073,7 +2111,7 @@ function wire() {
     showExtensionStep("settings");
   };
   const form = $("settingsForm");
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
   for (const b of form.querySelectorAll("[data-step]")) {

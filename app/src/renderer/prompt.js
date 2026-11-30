@@ -19,6 +19,8 @@ let clipTargets = null; // where the clip would be saved and what it would be ca
 let clipSizes = null; // the estimated size of the clip, per format
 let clipRun = Promise.resolve(); // the latest check of the range
 let clipSeq = 0;
+let subsFor = null; // request id whose subtitle checkboxes are shown
+let subsPick = new Set(); // ticked subtitle track ids for a single video
 
 function size(n) {
   if (!n) return "";
@@ -87,7 +89,41 @@ function applySingle() {
     b.setAttribute("aria-checked", String(b.dataset.id === optionId));
     b.lastChild.textContent = clipSizes ? size(clipSizes[b.dataset.id]) : optionOf(e, b.dataset.id)?.sizeText || "";
   }
+  const opt = optionOf(e, optionId);
+  $("subs").hidden = e.kind !== "video" || opt?.kind !== "video" || !e.subtitles?.length;
   showDir();
+}
+
+function paintSubs(e) {
+  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => t.name);
+  $("subsLabel").replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
+}
+
+function renderSubs(e) {
+  if (subsFor === e.id) return;
+  subsFor = e.id;
+  subsPick = new Set(e.subtitlePick || []);
+  const rows = [];
+  let autoShown = false;
+  for (const t of e.subtitles || []) {
+    if (t.auto && !autoShown) {
+      autoShown = true;
+      rows.push(el("div", "subs-group", "Auto-generated"));
+    }
+    const row = el("label", "subs-item");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = subsPick.has(t.id);
+    cb.onchange = () => {
+      if (cb.checked) subsPick.add(t.id);
+      else subsPick.delete(t.id);
+      paintSubs(e);
+    };
+    row.append(cb, el("span", "", t.name));
+    rows.push(row);
+  }
+  $("subsList").replaceChildren(...rows);
+  paintSubs(e);
 }
 
 function renderSingle() {
@@ -127,6 +163,7 @@ function renderSingle() {
     }));
   }
   applySingle();
+  if (e.kind === "video") renderSubs(e);
   $("choose").hidden = !e.zip;
   showPicked();
 }
@@ -422,9 +459,12 @@ async function submit() {
   if (files && !files.length) return showError("Pick at least one file");
   go.disabled = true;
   showError("");
+  const e = single();
+  const opt = optionOf(e, optionId);
+  const subtitles = !isGroup() && e?.kind === "video" && opt?.kind === "video" && e.subtitles?.length ? [...subsPick] : undefined;
   const choice = isGroup()
     ? { order, formats, mode, dir: dirEdited ? dir : "" }
-    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "", clip, files };
+    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "", clip, files, subtitles };
   const res = await downy.promptSubmit(choice);
   if (!res.ok) {
     go.disabled = false;
