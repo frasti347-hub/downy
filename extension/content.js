@@ -6,7 +6,11 @@
     const u = new URL(location.href);
     if (u.pathname === "/watch" && u.searchParams.get("v")) {
       const id = u.searchParams.get("v");
-      return { id, url: `https://www.youtube.com/watch?v=${id}`, player: document.querySelector("#movie_player") };
+      const list = u.searchParams.get("list");
+      return {
+        id, url: `https://www.youtube.com/watch?v=${id}`, player: document.querySelector("#movie_player"),
+        list: list && /^[\w-]+$/.test(list) ? `https://www.youtube.com/playlist?list=${list}` : null,
+      };
     }
     const m = u.pathname.match(/^\/shorts\/([\w-]{6,})/);
     if (m) {

@@ -53,6 +53,28 @@ async function refresh() {
 }
 
 $("manager").onclick = () => send({ type: "manager" });
+
+// A YouTube playlist, a channel's videos, shorts or live tab, or a video in a playlist. Downy checks the link again.
+const CHANNEL = /^\/(@[^/]+|(channel|c|user)\/[^/]+)(\/(videos|shorts|streams))?\/?$/;
+function listable(url) {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)youtube\.com$/.test(u.hostname)) return false;
+    return u.searchParams.has("list") || CHANNEL.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+  if (!tab?.url || !listable(tab.url)) return;
+  const b = $("playlist");
+  b.hidden = false;
+  b.onclick = async () => {
+    const res = await send({ type: "playlist", url: tab.url });
+    if (res?.ok) return window.close();
+    $("list").replaceChildren(el("li", "note bad", res?.error || "Downy is not running. Open the Downy app."));
+  };
+});
 chrome.storage.local.get("catchDownloads").then(({ catchDownloads = true }) => ($("catch").checked = catchDownloads));
 $("catch").onchange = (e) => chrome.storage.local.set({ catchDownloads: e.target.checked });
 refresh();
