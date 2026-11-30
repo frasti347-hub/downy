@@ -1,10 +1,12 @@
 const path = require("path");
 const fs = require("fs");
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, Notification, nativeImage, clipboard } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, Notification, nativeImage, clipboard, screen } = require("electron");
 const tools = require("./tools");
 const { InfoCache, isYoutubeUrl, isHttpUrl, isSingleVideo, playlistUrl, quality, publicQualities, buildOptions, publicOptions, storyboard } = require("./formats");
 const { Settings } = require("./settings");
 const { Manager } = require("./manager");
+const { Scheduler } = require("./scheduler");
+const { realPower } = require("./power");
 const { startServer, PORT } = require("./server");
 const { ExtensionCopy, openChrome } = require("./extension");
 const { Updater } = require("./updater");
@@ -31,9 +33,11 @@ if (!app.requestSingleInstanceLock()) {
     process.chdir(app.getPath("userData"));
   } catch {}
   let win = null;
+  let countdownWin = null;
   let tray = null;
   let quitting = false;
-  let settings, cache, manager, extension, updater, installer, prompts;
+  let lastLogin = null;
+  let settings, cache, manager, scheduler, extension, updater, installer, prompts;
   let restartForUpdate = false;
   const startHidden = process.argv.includes("--hidden");
 
@@ -95,6 +99,54 @@ if (!app.requestSingleInstanceLock()) {
       if (/^https?:/.test(url)) shell.openExternal(url);
       return { action: "deny" };
     });
+  }
+
+  function openCountdown() {
+    if (countdownWin) {
+      if (countdownWin.isMinimized()) countdownWin.restore();
+      countdownWin.show();
+      countdownWin.focus();
+      return;
+    }
+    const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+    const w = 380;
+    const h = 190;
+    countdownWin = new BrowserWindow({
+      width: w,
+      height: h,
+      x: Math.round(x + (width - w) / 2),
+      y: Math.round(y + (height - h) / 2),
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      alwaysOnTop: true,
+      show: false,
+      title: "Downy",
+      icon: icon("icon.png"),
+      webPreferences: {
+        preload: path.join(__dirname, "preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    countdownWin.removeMenu();
+    countdownWin.loadFile(path.join(__dirname, "..", "renderer", "countdown.html"));
+    countdownWin.once("ready-to-show", () => {
+      countdownWin?.show();
+      countdownWin?.focus();
+    });
+    countdownWin.on("closed", () => {
+      countdownWin = null;
+    });
+  }
+
+  function closeCountdown() {
+    if (!countdownWin) return;
+    countdownWin.close();
   }
 
   function show(focusId) {
@@ -161,7 +213,10 @@ if (!app.requestSingleInstanceLock()) {
 
   function applyLogin() {
     if (!app.isPackaged) return; // a dev build would register the bare electron.exe
-    app.setLoginItemSettings({ openAtLogin: settings.get().openAtLogin, path: process.execPath, args: ["--hidden"] });
+    const openAtLogin = !!(settings.get().openAtLogin || manager.pendingScheduled().length > 0);
+    if (openAtLogin === lastLogin) return;
+    lastLogin = openAtLogin;
+    app.setLoginItemSettings({ openAtLogin, path: process.execPath, args: ["--hidden"] });
   }
 
   // downy:// links let the extension start Downy when it is not running.
@@ -175,6 +230,7 @@ if (!app.requestSingleInstanceLock()) {
     settings = new Settings(dataDir);
     cache = new InfoCache(path.join(dataDir, "cache"));
     manager = new Manager({ dataDir, cache, settings });
+    scheduler = new Scheduler({ dataDir, manager, power: realPower({ quit: () => app.quit() }) });
     cache.prune(manager.infoFiles());
     prompts = new Prompts({
       manager, cache, settings, icon: icon("icon.png"),
@@ -199,6 +255,19 @@ if (!app.requestSingleInstanceLock()) {
     manager.on("update", (list) => {
       win?.webContents.send("downloads", list);
       updateTray(list);
+      scheduler.tick();
+      applyLogin();
+    });
+    scheduler.on("change", (view) => {
+      win?.webContents.send("schedule", view);
+      if (view.countdown) {
+        openCountdown();
+        countdownWin?.webContents.send("schedule", view);
+      } else {
+        countdownWin?.webContents.send("schedule", view);
+        closeCountdown();
+      }
+      applyLogin();
     });
     // Files in a batch get one notification when the batch ends, not one each.
     manager.on("finished", (d) => {
@@ -257,6 +326,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
+    scheduler?.close();
+    closeCountdown();
     // A restart for an update picks the running downloads up again once the new version starts.
     await manager?.shutdown({ resume: restartForUpdate });
     tray?.destroy();
@@ -278,6 +349,7 @@ if (!app.requestSingleInstanceLock()) {
   handle("state", () => ({
     downloads: manager.list(),
     settings: settings.get(),
+    schedule: scheduler.get(),
     tools: tools.status(),
     install: installer.state,
     extension: extension.status(),
@@ -285,6 +357,9 @@ if (!app.requestSingleInstanceLock()) {
     maximized: win?.isMaximized() || false,
   }));
   handle("settings:set", (patch) => settings.set(patch));
+  handle("schedule:get", () => scheduler.get());
+  handle("schedule:set", (patch) => scheduler.set(patch));
+  handle("schedule:cancel", () => scheduler.cancelCountdown());
   handle("settings:choose-folder", async () => {
     const r = await dialog.showOpenDialog(win, {
       title: "Choose where Downy saves videos",
@@ -342,11 +417,11 @@ if (!app.requestSingleInstanceLock()) {
     const { batch } = manager.addPlaylist(await cache.listing(list), ids, qualityId);
     return { batch };
   });
-  handle("download", (url, option, clip, subs) => {
+  handle("download", (url, option, clip, subs, schedule) => {
     if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");
     if (typeof option !== "string") throw new Error("Pick a format first");
     const valid = Array.isArray(subs) && subs.every((x) => typeof x === "string") ? subs : undefined;
-    return manager.add(url, option, {}, clip, valid);
+    return manager.add(url, option, { schedule: !!schedule }, clip, valid);
   });
   // Says whether a time range can be used for a video that is duration seconds long.
   handle("clip:check", (raw, duration) => parseClip(raw, Number(duration) || 0));
@@ -367,11 +442,11 @@ if (!app.requestSingleInstanceLock()) {
     return c.zip ? zipOffer(c) : null;
   });
   // files: undefined asks for the file list of a ZIP, null takes the whole file, or entry indices.
-  handle("add-file", async (url, files) => {
+  handle("add-file", async (url, files, schedule) => {
     const c = await checkLink(url);
     if (c.zip && files === undefined) return { zip: zipOffer(c) };
     checked = null;
-    return manager.commit(c.zip ? chooseEntries(c.draft, c.zip, files) : c.draft);
+    return manager.commit(c.zip ? chooseEntries(c.draft, c.zip, files) : c.draft, { schedule: !!schedule });
   });
   handle("pause", (id) => manager.pause(id));
   handle("resume", (id) => manager.resume(id));

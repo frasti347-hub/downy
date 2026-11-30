@@ -17,9 +17,11 @@
 //   node downy-verify.mjs files [--save name]  files in downloads/ with sha256, checked against served.json
 //   node downy-verify.mjs api <GET|POST> api/<name> [json]   call the local API like the Chrome extension does
 //   node downy-verify.mjs serverlog [file-name]   requests the file server got, one per line
+//   node downy-verify.mjs restart              quit Downy and start it again on the same data folder and ports
 //   node downy-verify.mjs cleanup              quit Downy and the file server, delete data/ and downloads/
 //
 // The current run is the one named in <repo>/.verify/current, or DOWNY_VERIFY_RUN.
+// --target prompt is the confirm window, --target countdown the sleep or shut down countdown.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -107,7 +109,7 @@ function get(url, { headers = {}, method = "GET", body } = {}) {
 async function target(run, kind = "main") {
   const res = await get(`http://127.0.0.1:${run.cdpPort}/json/list`);
   const pages = JSON.parse(res.body).filter((t) => t.type === "page");
-  const want = kind === "prompt" ? "/renderer/prompt.html" : "/renderer/index.html";
+  const want = `/renderer/${kind === "main" ? "index" : kind}.html`;
   const t = pages.find((p) => p.url.endsWith(want));
   if (!t) throw new Error(`no ${kind} window. Open pages: ${pages.map((p) => p.url).join(", ") || "none"}`);
   return t;
@@ -231,6 +233,10 @@ const KEYS = {
   End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
   PageUp: { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 },
   PageDown: { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 },
+  // Digits and A, P fill a time field one part at a time, as typing into it does.
+  ...Object.fromEntries([..."0123456789"].map((d) => [d, { key: d, code: `Digit${d}`, windowsVirtualKeyCode: 48 + Number(d), text: d }])),
+  A: { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, text: "a" },
+  P: { key: "p", code: "KeyP", windowsVirtualKeyCode: 80, text: "p" },
 };
 const MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 8 };
 
@@ -433,24 +439,58 @@ async function launch() {
 
   const apiPort = await freePort();
   const cdpPort = await freePort();
-  const electron = createRequire(path.join(APP, "package.json"))("electron");
-  const out = fs.openSync(path.join(dir, "evidence", "app.log"), "a");
-  const env = { ...process.env, DOWNY_USER_DATA: data, DOWNY_PORT: String(apiPort) };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electron, [".", `--remote-debugging-port=${cdpPort}`], { cwd: APP, env, detached: true, stdio: ["ignore", out, out] });
-  child.unref();
-
-  const run = { id, fresh, pid: child.pid, serverPid: srv.pid, apiPort, cdpPort, serverPort, data, downloads, started: new Date().toISOString() };
+  const run = { id, fresh, serverPid: srv.pid, apiPort, cdpPort, serverPort, data, downloads, started: new Date().toISOString() };
+  run.pid = startApp(dir, run);
   writeRun(dir, run);
   const r = { dir, ...run };
-  log(r, `launch pid=${child.pid} api=${apiPort} cdp=${cdpPort} files=http://127.0.0.1:${serverPort}${fresh ? " fresh" : ""}`);
+  log(r, `launch pid=${run.pid} api=${apiPort} cdp=${cdpPort} files=http://127.0.0.1:${serverPort}${fresh ? " fresh" : ""}`);
+  await waitReady(r);
+}
 
-  // Ready means usable: the window ran init() (downy.state() answers and the tabs exist)
-  // and the local API answers. A DevTools port alone is not enough.
+// Sleep and shut down from the download schedule only write a line to evidence/power.log.
+function startApp(dir, run) {
+  const electron = createRequire(path.join(APP, "package.json"))("electron");
+  const out = fs.openSync(path.join(dir, "evidence", "app.log"), "a");
+  const env = { ...process.env, DOWNY_USER_DATA: run.data, DOWNY_PORT: String(run.apiPort), DOWNY_FAKE_POWER: path.join(dir, "evidence", "power.log") };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electron, [".", `--remote-debugging-port=${run.cdpPort}`], { cwd: APP, env, detached: true, stdio: ["ignore", out, out] });
+  child.unref();
+  return child.pid;
+}
+
+async function closeApp(run) {
+  // Graceful first: with closeToTray off, closing the window quits through before-quit,
+  // which saves running downloads as paused.
+  try {
+    await withPage(run, "main", (c) => c.evaluate(`downy.setSettings({ closeToTray: false }).then(() => downy.windowAction("close"))`));
+    return "asked the window to close";
+  } catch (e) {
+    // Closing usually drops the socket before the answer arrives, which is success here.
+    return /socket dropped/.test(e.message) ? "asked the window to close" : `could not close the window: ${e.message}`;
+  } finally {
+    for (let i = 0; i < 40 && alive(run.pid); i++) await sleep(250);
+  }
+}
+
+async function restart() {
+  const run = readRun();
+  if (alive(run.pid)) log(run, `restart: ${await closeApp(run)}`);
+  if (alive(run.pid)) die(`Downy pid ${run.pid} did not quit. Run cleanup.`);
+  const { dir, ...saved } = run;
+  saved.pid = startApp(dir, saved);
+  writeRun(dir, saved);
+  log(run, `restart pid=${saved.pid}`);
+  await waitReady({ dir, ...saved });
+}
+
+// Ready means usable: the window ran init() (downy.state() answers and the tabs exist)
+// and the local API answers. A DevTools port alone is not enough.
+async function waitReady(r) {
+  const { dir, pid, apiPort, cdpPort, serverPort } = r;
   const deadline = Date.now() + 60000;
   let last = "";
   while (Date.now() < deadline) {
-    if (!alive(child.pid)) die(`Downy exited during start. See ${path.join(dir, "evidence", "app.log")}`);
+    if (!alive(pid)) die(`Downy exited during start. See ${path.join(dir, "evidence", "app.log")}`);
     try {
       const ok = await withPage(r, "main", (c) => c.evaluate(`(async () => {
         if (!window.downy || document.querySelectorAll("#tabs .tab").length !== 3) return false;
@@ -460,7 +500,7 @@ async function launch() {
       const api = await get(`http://127.0.0.1:${apiPort}/`);
       if (ok && api.status === 200 && api.body.includes("Downy is running")) {
         console.log(`READY run=${dir}`);
-        console.log(`  pid ${child.pid}, API http://127.0.0.1:${apiPort}, DevTools ${cdpPort}, files http://127.0.0.1:${serverPort}`);
+        console.log(`  pid ${pid}, API http://127.0.0.1:${apiPort}, DevTools ${cdpPort}, files http://127.0.0.1:${serverPort}`);
         console.log(`  evidence ${path.join(dir, "evidence")}`);
         return;
       }
@@ -517,18 +557,7 @@ async function doctor() {
 async function cleanup() {
   const run = readRun();
   const steps = [];
-  if (alive(run.pid)) {
-    // Graceful first: with closeToTray off, closing the window quits through before-quit,
-    // which saves running downloads as paused.
-    try {
-      await withPage(run, "main", (c) => c.evaluate(`downy.setSettings({ closeToTray: false }).then(() => downy.windowAction("close"))`));
-      steps.push("asked the window to close");
-    } catch (e) {
-      // Closing usually drops the socket before the answer arrives, which is success here.
-      steps.push(/socket dropped/.test(e.message) ? "asked the window to close" : `could not close the window: ${e.message}`);
-    }
-    for (let i = 0; i < 40 && alive(run.pid); i++) await sleep(250);
-  }
+  if (alive(run.pid)) steps.push(await closeApp(run));
   if (alive(run.pid)) {
     // Only the process tree this run started, by PID. Never by image name: the user's own Downy may be running.
     try {
@@ -629,6 +658,7 @@ async function main() {
     case "__serve": return serve(argv[1]);
     case "doctor": return doctor();
     case "cleanup": return cleanup();
+    case "restart": return restart();
     case "click": {
       const run = readRun();
       const text = flag("--text");

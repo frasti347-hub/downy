@@ -225,7 +225,8 @@ class Prompts {
     if (box.busy) throw new Error("These downloads were already answered.");
     box.busy = true;
     try {
-      const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "" };
+      const schedule = !!choice.schedule;
+      const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "", schedule };
       if (box.entries.length === 1 && !box.collecting) {
         const item = box.entries[0];
         const subs = Array.isArray(choice.subtitles) && choice.subtitles.every((x) => typeof x === "string") ? choice.subtitles : undefined;
@@ -245,7 +246,7 @@ class Prompts {
       for (const e of entries) {
         drafts.push(e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
       }
-      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir }, choice.mode === "all" ? "all" : "one");
+      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
       entries.forEach((e, k) => this.started(e, downloads[k]));
       box.win?.close();
       this.onStart(downloads[0]);

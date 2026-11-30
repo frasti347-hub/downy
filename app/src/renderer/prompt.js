@@ -210,6 +210,7 @@ function toggleTrim() {
   clipRun = Promise.resolve();
   clip = clipTargets = clipSizes = null;
   $("go").disabled = false;
+  $("schedule").disabled = false;
   showError("");
   applySingle();
 }
@@ -230,6 +231,7 @@ function showClip(seq, r) {
   clipTargets = bad ? null : r.targets;
   clipSizes = bad ? null : r.sizes;
   $("go").disabled = bad;
+  $("schedule").disabled = bad;
   showError(bad ? r.error : "");
   applySingle();
 }
@@ -451,23 +453,45 @@ function update(next) {
   }
 }
 
-async function submit() {
+function formatScheduleStart(s) {
+  if (!s) return "";
+  let ts = s.next;
+  if (!Number.isFinite(ts) && typeof s.start === "string") {
+    const [h, m] = s.start.split(":").map(Number);
+    const d = new Date();
+    d.setHours(h || 0, m || 0, 0, 0);
+    ts = d.getTime();
+  }
+  return Number.isFinite(ts) ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+}
+
+function applyScheduleLabel(s) {
+  const time = formatScheduleStart(s);
+  const label = time ? `Add to the schedule. Starts at ${time}` : "Add to the schedule";
+  $("schedule").title = label;
+  $("schedule").setAttribute("aria-label", label);
+}
+
+async function submit(schedule = false) {
   await clipRun;
   const go = $("go");
+  const sched = $("schedule");
   if (go.disabled) return;
   const files = pickedFiles();
   if (files && !files.length) return showError("Pick at least one file");
   go.disabled = true;
+  sched.disabled = true;
   showError("");
   const e = single();
   const opt = optionOf(e, optionId);
   const subtitles = !isGroup() && e?.kind === "video" && opt?.kind === "video" && e.subtitles?.length ? [...subsPick] : undefined;
   const choice = isGroup()
-    ? { order, formats, mode, dir: dirEdited ? dir : "" }
-    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "", clip, files, subtitles };
+    ? { order, formats, mode, dir: dirEdited ? dir : "", schedule }
+    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "", clip, files, subtitles, schedule };
   const res = await downy.promptSubmit(choice);
   if (!res.ok) {
     go.disabled = false;
+    sched.disabled = false;
     showError(res.error);
   }
 }
@@ -490,6 +514,10 @@ function fit() {
   if (!res.ok) return showError(res.error);
   update(res.data);
   downy.onPrompt(update);
+  downy.onSchedule(applyScheduleLabel);
+  downy.getSchedule().then((r) => {
+    if (r.ok && r.data) applyScheduleLabel(r.data);
+  });
 
   $("name").addEventListener("input", () => (nameEdited = true));
   $("rename").onclick = toggleRename;
@@ -511,8 +539,9 @@ function fit() {
   }
   $("card").addEventListener("submit", (e) => {
     e.preventDefault();
-    submit();
+    submit(false);
   });
+  $("schedule").onclick = () => submit(true);
   $("startBatch").onclick = startBatch;
   $("cancel").onclick = () => downy.promptCancel();
   $("close").onclick = () => downy.promptCancel();
@@ -522,7 +551,7 @@ function fit() {
     // Enter downloads when nothing else has the focus, as it did when the name box had it.
     if (e.key === "Enter" && (e.target === document.body || e.target === $("card")) && !$("go").disabled) {
       e.preventDefault();
-      submit();
+      submit(false);
     }
   });
   // A dropped link or file must not open in the window.

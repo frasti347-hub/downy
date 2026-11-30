@@ -212,8 +212,9 @@ class Manager extends EventEmitter {
           hadCookies = true;
         }
       }
-      // Anything that was running when Downy closed comes back paused.
-      if (ACTIVE.has(j.status) || j.status === "queued") j.status = j.status === "queued" ? "queued" : "paused";
+      // Anything that was running when Downy closed comes back paused. Files on the schedule wait for
+      // the next start instead, so a restart outside the schedule's hours never starts them.
+      if (ACTIVE.has(j.status) || j.status === "queued") j.status = j.onSchedule ? "scheduled" : j.status === "queued" ? "queued" : "paused";
       // Older versions had no queue order and started files by when they were added.
       if (!Number.isFinite(j.order)) j.order = Number(j.created) || 0;
       j.speed = 0;
@@ -278,6 +279,7 @@ class Manager extends EventEmitter {
       segments, connections: segments.filter((s) => s.live).length || (rt?.proc ? this.settings.get().connections : 0),
       postProgress: j.postProgress || 0, resumable: j.resumable, note: j.note || "",
       batch: j.batch || null, batchIndex: j.batchIndex || 0, batchAt: j.batchAt || 0, batchMode: j.batch ? j.batchMode || "one" : null,
+      scheduled: !!j.onSchedule,
     };
   }
 
@@ -293,7 +295,8 @@ class Manager extends EventEmitter {
     if (this.emitTimer) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
-      this.emit("update", this.list());
+      // Quitting destroys the tray, and an update that arrives after that makes main.js throw.
+      if (!this.stopping) this.emit("update", this.list());
     }, 150);
   }
 
@@ -341,7 +344,8 @@ class Manager extends EventEmitter {
     return this.commit(await this.draftFile(spec), custom);
   }
 
-  // custom: { dir, name } from the confirm window. dir is an absolute folder; name has no folder in it.
+  // custom: { dir, name, schedule } from the confirm window. dir is an absolute folder; name has no folder in it.
+  // With schedule the file waits for the schedule's start time instead of joining the line.
   commit(job, custom = {}) {
     this.prepare(job, custom);
     job.order = this.lastOrder() + 1;
@@ -358,6 +362,7 @@ class Manager extends EventEmitter {
     if (custom.dir && path.isAbsolute(String(custom.dir))) job.customDir = path.resolve(String(custom.dir));
     if (custom.name && cleanName(custom.name)) job.customName = cleanName(custom.name);
     if (job.customName && job.kind === "file" && !job.zip) job.title = job.filename = this.targetName(job);
+    if (custom.schedule) Object.assign(job, { status: "scheduled", onSchedule: true });
   }
 
   // Adds drafts from the confirm window as one batch, in the order given, before any of them starts.
@@ -368,7 +373,7 @@ class Manager extends EventEmitter {
     const at = Date.now();
     let order = this.lastOrder();
     jobs.forEach((job, k) => {
-      this.prepare(job, { dir: custom.dir });
+      this.prepare(job, { dir: custom.dir, schedule: custom.schedule });
       Object.assign(job, { batch: id, batchIndex: k + 1, batchAt: at, batchMode: mode === "all" ? "all" : "one", order: ++order });
       this.jobs.set(job.id, job);
     });
@@ -481,7 +486,8 @@ class Manager extends EventEmitter {
   pause(id) {
     const j = this.jobs.get(id);
     if (!j) return;
-    if (j.status === "queued") j.status = "paused";
+    delete j.onSchedule; // pausing by hand takes the file off the schedule
+    if (j.status === "queued" || j.status === "scheduled") j.status = "paused";
     else if (j.status === "downloading") {
       j.pausing = true;
       const rt = this.runtime.get(id);
@@ -494,8 +500,9 @@ class Manager extends EventEmitter {
 
   resume(id) {
     const j = this.jobs.get(id);
-    if (!j || !(j.status === "paused" || j.status === "error")) return;
+    if (!j || !(j.status === "paused" || j.status === "error" || j.status === "scheduled")) return;
     j.status = "queued";
+    delete j.onSchedule; // "Start now" on a scheduled file takes it off the schedule
     j.order = this.lastOrder() + 1; // a resumed file joins the end of the line
     j.error = "";
     this.save();
@@ -589,6 +596,40 @@ class Manager extends EventEmitter {
     if (first && first.id !== id) this.move(id, first.id);
   }
 
+  // ------------------------------------------------------- the download schedule
+
+  // Scheduled files join the end of the line in their old order. Returns their ids.
+  releaseScheduled() {
+    const waiting = [...this.jobs.values()].filter((j) => j.status === "scheduled").sort(byOrder);
+    if (!waiting.length) return [];
+    let order = this.lastOrder();
+    for (const j of waiting) Object.assign(j, { status: "queued", order: ++order });
+    this.save();
+    this.changed();
+    this.schedule();
+    return waiting.map((j) => j.id);
+  }
+
+  // Merging and converting files finish, as with pause(). Without keep, files still waiting for the start
+  // are paused too: when Downy was closed at the stop time, load() already put the run's files back there.
+  parkScheduled(keep) {
+    const parked = keep ? ["queued", "downloading"] : ["queued", "downloading", "scheduled"];
+    for (const j of [...this.jobs.values()]) {
+      if (!j.onSchedule || !parked.includes(j.status)) continue;
+      const waiting = j.status === "queued";
+      this.pause(j.id); // takes the file off the schedule, which keep puts back
+      if (!keep) continue;
+      j.onSchedule = true;
+      if (waiting) j.status = "scheduled";
+    }
+    this.save();
+    this.changed();
+  }
+
+  pendingScheduled() {
+    return [...this.jobs.values()].filter((j) => j.onSchedule);
+  }
+
   // ---------------------------------------------------------------- batches
 
   // A batch runs its files one at a time in its own order, whatever "Downloads at the
@@ -649,7 +690,7 @@ class Manager extends EventEmitter {
   // Tells main.js once the last file of a batch has ended, so it can send one notification for all of them.
   batchEnded(id) {
     const jobs = this.batchJobs(id);
-    if (jobs.some((j) => j.status === "queued" || j.status === "paused" || ACTIVE.has(j.status))) return;
+    if (jobs.some((j) => j.status === "queued" || j.status === "scheduled" || j.status === "paused" || ACTIVE.has(j.status))) return;
     const saved = jobs.filter((j) => j.status === "done").length;
     const failed = jobs.filter((j) => j.status === "error").length;
     if (saved || failed) this.emit("batch-finished", { id, count: jobs.length, saved, failed });
@@ -658,6 +699,7 @@ class Manager extends EventEmitter {
   cancel(id) {
     const j = this.jobs.get(id);
     if (!j || FINISHED.has(j.status)) return;
+    delete j.onSchedule;
     const rt = this.runtime.get(id);
     if (rt) {
       j.cancelling = true;
@@ -901,6 +943,7 @@ class Manager extends EventEmitter {
       if (j.mode === "segmented") await this.postProcess(j, rt);
       if (!j.zip) markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer); // extract marks each file
       j.status = "done";
+      delete j.onSchedule;
       j.downloaded = j.expected = Math.max(j.expected, j.downloaded);
       j.finished = Date.now();
       j.speed = 0;
@@ -915,9 +958,10 @@ class Manager extends EventEmitter {
         j.finished = Date.now();
         this.cleanup(j);
       } else if (j.pausing || e instanceof AbortError) {
-        j.status = "paused";
+        j.status = j.onSchedule ? "scheduled" : "paused";
       } else {
         j.status = "error";
+        delete j.onSchedule;
         j.error = e.message || String(e);
         j.finished = Date.now();
         this.emit("failed", this.public(j));

@@ -23,13 +23,15 @@ const state = {
   batchPos: new Map(), // download id -> { k, n, next }: its place in its batch
   batchStates: new Map(), // batch id -> its state at the last render, to notice when one finishes
   select: null, // { ids, anchor } while picking files
+  schedule: null, // { start, stop, repeat, after, next, running, until, countdown }
+  scheduleMode: false, // composer toggle: add next downloads to the schedule
 };
 
 const LIVE = new Set(["downloading", "merging", "converting"]);
 const FAILED = new Set(["error", "cancelled"]);
 // Files that can be picked for a batch: waiting, paused and failed ones.
 const PICKABLE = new Set(["queued", "paused", "error"]);
-const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused";
+const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled";
 const TABS = [
   { id: "downloads", label: "Downloads", tone: "live", test: isActive },
   { id: "done", label: "Finished", tone: "", test: (d) => d.status === "done" },
@@ -246,6 +248,11 @@ function markText(parent, text, terms) {
 // ------------------------------------------------------------------- list
 
 const isToday = (ts) => !!ts && new Date(ts).toDateString() === new Date().toDateString();
+function isTomorrow(ts) {
+  const t = new Date();
+  t.setDate(t.getDate() + 1);
+  return !!ts && new Date(ts).toDateString() === t.toDateString();
+}
 const byOrder = (a, b) => (a.order ?? a.created) - (b.order ?? b.created) || a.created - b.created;
 const newest = (a, b) => (b.finished || b.created) - (a.finished || a.created);
 // Running and paused files get a row with the segment bar. Waiting, finished and failed ones a 46px row.
@@ -315,11 +322,12 @@ function groups(view) {
   const loose = (test, sort) => state.downloads.filter((d) => !d.batch && test(d)).sort(sort);
   const shown = state.batchList.filter(batchShown);
   if (view === "busy") {
-    // One list, no headings: running batches, running and paused files, waiting files, then what failed.
+    // One list, no headings: running batches, running and paused files, waiting files, scheduled files, then what failed.
     return [
       ...shown.filter((b) => b.state === "running").map(batchGroup),
       { id: "live", key: "live", items: loose(isFull, byOrder) },
       { id: "waiting", key: "waiting", items: loose((d) => d.status === "queued", byOrder) },
+      { id: "scheduled", key: "scheduled", label: scheduleHeading(), items: loose((d) => d.status === "scheduled", byOrder) },
       ...shown.filter((b) => b.state !== "running").map(batchGroup),
       { id: "run-failed", key: "run-failed", items: runFailed() },
     ].filter((g) => g.items.length);
@@ -337,6 +345,21 @@ function groups(view) {
 // ---------------------------------------------------------------- batches
 
 const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function scheduleWhen(sch = state.schedule) {
+  if (!sch) return "Scheduled";
+  if (sch.running) return "Starting";
+  if (!sch.next) return sch.start ? `Starts at ${sch.start}` : "Scheduled";
+  const day = isToday(sch.next) ? "today" : isTomorrow(sch.next) ? "tomorrow" : dayLabel(sch.next);
+  return `Starts ${day} at ${clock(sch.next)}`;
+}
+
+function scheduleHeading() {
+  if (!state.schedule) return "Scheduled";
+  if (state.schedule.running) return "Scheduled, starting";
+  return `Scheduled, ${scheduleWhen(state.schedule).replace(/^S/, "s")}`;
+}
+
 // Batches come from the batch fields on each file, newest first.
 function buildBatches() {
   const map = new Map();
@@ -354,9 +377,10 @@ function buildBatches() {
     b.cancelled = count((d) => d.status === "cancelled");
     b.waiting = count((d) => d.status === "queued");
     b.paused = count((d) => d.status === "paused");
+    b.scheduled = count((d) => d.status === "scheduled");
     b.live = b.files.filter((d) => LIVE.has(d.status));
     b.mode = b.files[0].batchMode === "all" ? "all" : "one";
-    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : "finished";
+    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : b.scheduled ? "scheduled" : "finished";
     const { label, cut } = batchName(b.files);
     b.label = label;
     b.short = (d) => (cut ? d.title.slice(cut) : d.title);
@@ -576,6 +600,7 @@ function renderStatus(view, est) {
   const live = state.downloads.filter((d) => LIVE.has(d.status));
   const waiting = state.downloads.filter((d) => d.status === "queued");
   const paused = state.downloads.filter((d) => d.status === "paused");
+  const scheduled = state.downloads.filter((d) => d.status === "scheduled");
   if (live.length || waiting.length) {
     if (!state.run || state.run.result) state.run = { ids: new Set(), started: Date.now(), result: null };
     for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
@@ -586,7 +611,7 @@ function renderStatus(view, est) {
   if (view !== "busy") return;
 
   // Failed files leave the bar. They have their own line in the list.
-  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, paused: 2, queued: 3 };
+  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, paused: 2, queued: 3, scheduled: 4 };
   const startOf = (d) => est.starts.get(d.id) ?? Infinity;
   const bar = state.downloads.filter((d) => d.status in rank && (isActive(d) || state.run?.ids.has(d.id)))
     .sort((a, b) => rank[a.status] - rank[b.status] || startOf(a) - startOf(b) || byOrder(a, b));
@@ -604,11 +629,14 @@ function renderStatus(view, est) {
   } else if (waiting.length) {
     label = `${files(waiting.length)} waiting`;
     big = "Starting";
-  } else {
+  } else if (paused.length) {
     label = `${files(paused.length)} paused`;
     big = "Paused";
+  } else {
+    label = `${files(scheduled.length)} scheduled`;
+    big = scheduleWhen();
   }
-  box.dataset.state = live.length || waiting.length ? "running" : "paused";
+  box.dataset.state = live.length || waiting.length ? "running" : paused.length ? "paused" : "scheduled";
   $("statusLabel").textContent = label;
   if ($("statusBig").textContent !== big) $("statusBig").textContent = big;
   const sub = [];
@@ -622,16 +650,19 @@ function renderStatus(view, est) {
 
   const act = $("statusAct");
   const running = live.length || waiting.length;
-  const sig = running ? "pause" : "resume";
-  if (act.dataset.sig !== sig) {
-    const changed = !!act.dataset.sig;
-    act.dataset.sig = sig;
-    if (!act.querySelector(".lbl")) act.replaceChildren(el("span", "lbl"));
-    act.querySelector(":scope > svg")?.remove();
-    act.insertAdjacentHTML("afterbegin", icon(running ? "pause" : "play"));
-    if (changed) popIcon(act);
-    morph(act.querySelector(".lbl"), running ? "Pause all" : "Resume all");
-    act.onclick = () => call(running ? downy.pauseAll : downy.resumeAll);
+  act.hidden = !running && !paused.length;
+  if (!act.hidden) {
+    const sig = running ? "pause" : "resume";
+    if (act.dataset.sig !== sig) {
+      const changed = !!act.dataset.sig;
+      act.dataset.sig = sig;
+      if (!act.querySelector(".lbl")) act.replaceChildren(el("span", "lbl"));
+      act.querySelector(":scope > svg")?.remove();
+      act.insertAdjacentHTML("afterbegin", icon(running ? "pause" : "play"));
+      if (changed) popIcon(act);
+      morph(act.querySelector(".lbl"), running ? "Pause all" : "Resume all");
+      act.onclick = () => call(running ? downy.pauseAll : downy.resumeAll);
+    }
   }
 
   renderStrip($("total"), bar);
@@ -853,7 +884,7 @@ function sectionActions(s) {
 function updateSection(s, g, headless) {
   s.group = g;
   s.el.dataset.key = g.key;
-  s.head.hidden = headless || g.plain || g.batch;
+  s.head.hidden = (headless && !g.label) || g.plain || g.batch;
   if (s.head.hidden) return;
   s.label.textContent = g.label;
   const total = g.all || g.items;
@@ -1066,6 +1097,7 @@ function statusLine(d) {
   const pct = Math.floor(d.progress * 100);
   switch (d.status) {
     case "queued": return ["loader", "Waiting for a free slot"];
+    case "scheduled": return ["hourglass", scheduleWhen()];
     case "downloading": return ["arrowDown", d.expected ? `${size(d.downloaded)} of ${size(d.expected)}` : `${size(d.downloaded)} so far`];
     case "paused": return ["pause", d.kind === "file" && d.resumable === false ? "Paused. This server cannot resume, so it starts over" : `Paused at ${pct}%`];
     case "merging": return ["layers", `Joining video and audio ${Math.round(d.postProgress * 100)}%`];
@@ -1215,6 +1247,7 @@ function updateMini(r, d, ctx) {
 
   let key;
   if (d.status === "queued") key = `q|${ctx.place}`;
+  else if (d.status === "scheduled") key = `s|${scheduleWhen()}`;
   else if (d.status === "done") key = highlight ? `d|${savedIn(d)}|${marks}|${d.filename || ""}|${d.url || ""}|${d.title || ""}` : `d|${savedIn(d)}`;
   else key = `${d.status}|${d.error}`;
   if (r.stateKey !== key) {
@@ -1250,9 +1283,13 @@ function updateMini(r, d, ctx) {
   let when = "";
   if (d.status === "done") when = shortWhen(d.finished);
   else if (d.status === "queued" && ctx.start != null) when = startsIn(ctx.start);
+  else if (d.status === "scheduled" && state.schedule) {
+    when = state.schedule.running ? "Starting" : state.schedule.next ? clock(state.schedule.next) : state.schedule.start;
+  }
   if (r.when.textContent !== when) {
     r.when.textContent = when;
-    r.when.title = d.status === "queued" && when ? `Starts ${when.replace(/^in /, "in about ")} at the current speed` : "";
+    r.when.title = d.status === "queued" && when ? `Starts ${when.replace(/^in /, "in about ")} at the current speed`
+      : d.status === "scheduled" && when ? scheduleWhen() : "";
   }
 }
 
@@ -1292,6 +1329,9 @@ function renderActions(r, d) {
     a.push(actionButton("Open file", "play", () => call(downy.openFile, id)));
     a.push(actionButton("Show in folder", "folder", () => call(downy.reveal, id)));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
+  } else if (d.status === "scheduled") {
+    a.push(textButton("Start now", "play", () => call(downy.resume, id)));
+    a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "cancelled") {
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   }
@@ -1382,6 +1422,8 @@ function updateBatchRow(c, b, est) {
     rate.push(el("span", "", left != null ? `${span(left)} left, ${pos}` : pos));
   } else if (b.state === "paused") {
     rate.push(el("span", "held", `Paused, ${through} of ${n} through`));
+  } else if (b.state === "scheduled") {
+    rate.push(el("span", "", scheduleWhen()));
   } else {
     if (b.saved) rate.push(el("span", "ok", `${b.saved} saved`));
     if (b.failed) rate.push(el("span", "bad", `${b.failed} failed`));
@@ -1406,6 +1448,8 @@ function updateBatchRow(c, b, est) {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else if (b.state === "paused") {
     acts.push(["Resume batch", "play", "", () => call(downy.resumeBatch, b.id)]);
+    acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
+  } else if (b.state === "scheduled") {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else {
     if (b.failed) acts.push(["Retry failed", "retry", "text", () => call(downy.retryBatch, b.id)]);
@@ -1546,6 +1590,12 @@ function setHint(text, bad = false, ic = "link") {
 }
 
 function defaultHint() {
+  if (state.scheduleMode) {
+    const at = state.schedule?.next ? clock(state.schedule.next) : state.schedule?.start || "02:00";
+    setHint(state.schedule?.running ? "Adds to the schedule. Starts now" : `Adds to the schedule. Starts at ${at}`, false, "clock");
+    $("composerHint").classList.add("sch");
+    return;
+  }
   setHint(state.settings?.organize === false
     ? "YouTube files go into YouTube, other files into Downloads"
     : "YouTube files are sorted by format, other files go into Downloads");
@@ -1564,7 +1614,7 @@ async function addFile(url) {
   send.disabled = true;
   setHint("Checking the link", false, "loader");
   try {
-    const res = await downy.addFile(url);
+    const res = await downy.addFile(url, undefined, state.scheduleMode);
     if (!res.ok) return setHint(res.error, true, "alert");
     if (res.data.zip) return openZip(url, res.data.zip);
     $("url").value = "";
@@ -1630,7 +1680,7 @@ async function checkZip(url) {
   const res = await downy.checkFile(url);
   if (req !== zipRequest || $("url").value.trim() !== url) return;
   if (res.ok && res.data) openZip(url, res.data);
-  else if (res.ok) setHint("Press Enter to download this file into Downloads", false, "arrowDown");
+  else if (res.ok) setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
   else setHint(res.error, true, "alert");
 }
 
@@ -1661,7 +1711,7 @@ function renderZip(p) {
     closePicker();
     $("url").value = "";
     try {
-      const d = await call(downy.addFile, url, picked);
+      const d = await call(downy.addFile, url, picked, state.scheduleMode);
       state.tab = "downloads";
       state.folder = null;
       flash(d.id);
@@ -1837,7 +1887,7 @@ async function startDownload(option) {
   closePicker();
   $("url").value = "";
   try {
-    const d = await call(downy.download, url, option.id, clip, subs);
+    const d = await call(downy.download, url, option.id, clip, subs, state.scheduleMode);
     state.tab = "downloads";
     state.folder = null;
     flash(d.id);
@@ -2131,6 +2181,33 @@ async function saveSetting(patch) {
   defaultHint();
 }
 
+let lastStop = "06:00";
+
+function renderSchedule() {
+  const s = state.schedule;
+  if (!s) return;
+  if (s.stop) lastStop = s.stop;
+  const start = $("schStart");
+  const repeat = $("schRepeat");
+  const stopOn = $("schStopOn");
+  const stop = $("schStop");
+  const after = $("schAfter");
+  if (document.activeElement !== start && start.value !== s.start) start.value = s.start;
+  if (repeat.value !== s.repeat) repeat.value = s.repeat;
+  stopOn.checked = !!s.stop;
+  stop.disabled = !s.stop;
+  const stopVal = s.stop || lastStop;
+  if (document.activeElement !== stop && stop.value !== stopVal) stop.value = stopVal;
+  if (after.value !== s.after) after.value = s.after;
+}
+
+async function saveSchedule(patch) {
+  state.schedule = await call(downy.setSchedule, patch);
+  renderSchedule();
+  render();
+  defaultHint();
+}
+
 // ------------------------------------------------------------------ setup
 
 function wire() {
@@ -2162,6 +2239,11 @@ function wire() {
     if (isYoutube(url)) getFormats(url);
     else addFile(url);
   });
+  $("scheduleBtn").onclick = () => {
+    state.scheduleMode = !state.scheduleMode;
+    $("scheduleBtn").setAttribute("aria-pressed", String(state.scheduleMode));
+    defaultHint();
+  };
   $("url").addEventListener("input", () => {
     if (state.picker) closePicker();
     defaultHint();
@@ -2174,7 +2256,7 @@ function wire() {
     else if (isZipLink(text)) checkZip(text);
     else {
       $("url").focus();
-      setHint("Press Enter to download this file into Downloads", false, "arrowDown");
+      setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
     }
   };
   document.addEventListener("paste", (e) => {
@@ -2258,6 +2340,7 @@ function wire() {
     const res = await downy.recheckTools();
     if (res.ok) state.tools = res.data;
     renderSettings();
+    renderSchedule();
     dialog.showModal();
     // Start with focus on the window itself, so no link shows a focus ring until the keyboard is used.
     dialog.focus();
@@ -2374,6 +2457,26 @@ function wire() {
       saveSetting({ [key]: state.settings[key] + Number(b.dataset.delta) });
     };
   }
+  const onStart = (e) => {
+    const val = e.target.value;
+    if (val && val !== state.schedule?.start) saveSchedule({ start: val });
+  };
+  $("schStart").addEventListener("input", onStart);
+  $("schStart").addEventListener("change", onStart);
+  $("schRepeat").addEventListener("change", (e) => saveSchedule({ repeat: e.target.value }));
+  $("schStopOn").addEventListener("change", (e) => {
+    saveSchedule({ stop: e.target.checked ? ($("schStop").value || lastStop) : "" });
+  });
+  const onStop = (e) => {
+    const val = e.target.value;
+    if (val) {
+      lastStop = val;
+      if ($("schStopOn").checked && val !== state.schedule?.stop) saveSchedule({ stop: val });
+    }
+  };
+  $("schStop").addEventListener("input", onStop);
+  $("schStop").addEventListener("change", onStop);
+  $("schAfter").addEventListener("change", (e) => saveSchedule({ after: e.target.value }));
 
   downy.onDownloads((list) => {
     state.downloads = list;
@@ -2384,6 +2487,12 @@ function wire() {
     state.settings = s;
     renderSettings();
     render();
+  });
+  downy.onSchedule((sch) => {
+    state.schedule = sch;
+    renderSchedule();
+    render();
+    defaultHint();
   });
   downy.onInstall((st) => {
     state.install = st;
@@ -2414,7 +2523,7 @@ function wire() {
   wire();
   const res = await downy.state();
   if (!res.ok) return toast(res.error, true);
-  Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install });
+  Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install, schedule: res.data.schedule });
   state.steps = toolsMissing() ? 3 : 2;
   $("folderStepCount").textContent = `Step 1 of ${state.steps}`;
   if (res.data.maximized) {
@@ -2424,6 +2533,7 @@ function wire() {
   trackSpeed();
   render();
   renderSettings();
+  renderSchedule();
   renderExtension();
   renderUpdate();
   renderTools();

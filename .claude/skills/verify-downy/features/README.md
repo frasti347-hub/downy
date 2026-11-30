@@ -44,6 +44,7 @@ Each feature file has an H1 title and one paragraph on what the user sees, then 
 - [Trim a video](./trim-video.md): the filmstrip with drag handles in the confirm window and the main window picker, and the clip it saves. Needs the real network.
 - [Pick files from a ZIP](./zip-pick.md): the file list for a `.zip` link in the main window and behind Choose files in the confirm window, and the files it extracts.
 - [Playlists and channels](./playlists.md): the video list for a playlist or channel link, the Whole playlist button, the batch it queues, and the extension's `api/playlist` call. Needs the real network.
+- [Download scheduler](./scheduler.md): adding to the schedule from the composer and the confirm window, start, stop, a restart in the middle, and the sleep or shut down countdown.
 
 Last driven against the real app (2026-11-24, Downy 3.1.0, commit 686f88b):
 
@@ -55,6 +56,7 @@ Last driven against the real app (2026-11-24, Downy 3.1.0, commit 686f88b):
 - `trim-confirm`, `trim-picker`, `trim-drag`, `trim-keys`, `trim-size`, `trim-cancel`: driven against YouTube.
 - `zip-composer`, `zip-confirm`, `zip-tree`, `zip-extract`, `zip-whole`: driven. `zip-plain` is covered by unit tests only.
 - `pl-list`, `pl-pick`, `pl-quality`, `pl-batch`, `pl-whole`, `pl-api`: driven against YouTube on 2026-11-30 on branch feat/playlists (commit b2d4d82). The extension popup button and overlay menu item were not clicked in Chrome.
+- `sched-composer`, `sched-confirm`, `sched-start`, `sched-stop`, `sched-restart`, `sched-countdown`, `sched-power`: driven on 2026-11-30 at commit b8d5265. Shut down was not driven, since its fake differs from Sleep only in the word it logs.
 
 ## Not mapped yet
 

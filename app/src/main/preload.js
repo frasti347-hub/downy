@@ -10,6 +10,9 @@ const on = (channel) => (cb) => {
 contextBridge.exposeInMainWorld("downy", {
   state: call("state"),
   setSettings: call("settings:set"),
+  getSchedule: call("schedule:get"),
+  setSchedule: call("schedule:set"),
+  cancelCountdown: call("schedule:cancel"),
   chooseFolder: call("settings:choose-folder"),
   recheckTools: call("tools:recheck"),
   installTools: call("tools:install"),
@@ -61,6 +64,7 @@ contextBridge.exposeInMainWorld("downy", {
   onExtension: on("extension"),
   onDownloads: on("downloads"),
   onSettings: on("settings"),
+  onSchedule: on("schedule"),
   onFocus: on("focus-download"),
   onWindow: on("window"),
 });

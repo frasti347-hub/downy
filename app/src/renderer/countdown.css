@@ -1,0 +1,47 @@
+html, body { height: 100%; }
+
+.countdown-card {
+  height: 100%;
+  justify-content: space-between;
+  padding: 16px;
+  gap: 14px;
+}
+
+.countdown-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 2px;
+}
+
+.countdown-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--plate);
+  border: 1px solid var(--line-accent);
+  color: var(--accent-hi);
+}
+
+.countdown-icon .ic {
+  width: 18px;
+  height: 18px;
+}
+
+.countdown-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.countdown-msg {
+  margin-top: 0;
+  padding: 0;
+  color: var(--text-soft);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}

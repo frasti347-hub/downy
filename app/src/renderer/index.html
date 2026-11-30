@@ -71,6 +71,7 @@
       <label class="sr-only" for="url">Link to download</label>
       <input id="url" type="text" spellcheck="false" placeholder="Paste a YouTube link or a file link">
       <span class="hint" id="composerHint"><span data-icon="link"></span>YouTube files are sorted by format, other files go into Downloads</span>
+      <button class="sch-btn" type="button" id="scheduleBtn" aria-pressed="false" aria-label="Add to the schedule" title="Add to the schedule" data-icon="clock"></button>
       <button class="send" type="submit" id="sendBtn" aria-label="Download" title="Download" data-icon="arrowUp"></button>
       <div class="picker" id="picker" hidden></div>
     </form>
@@ -97,6 +98,7 @@
       <h2 class="set-nav-title" id="settingsTitle">Settings</h2>
       <button type="button" class="set-link" data-page="saving" data-icon="folder"><span>Saving</span></button>
       <button type="button" class="set-link" data-page="speed" data-icon="zap"><span>Speed</span></button>
+      <button type="button" class="set-link" data-page="schedule" data-icon="clock"><span>Schedule</span></button>
       <button type="button" class="set-link" data-page="chrome" data-icon="chrome"><span>Chrome</span></button>
       <button type="button" class="set-link" data-page="app" data-icon="monitor"><span>App</span></button>
       <button type="button" class="set-link" data-page="about" data-icon="info"><span>About</span></button>
@@ -189,6 +191,48 @@
                 </select>
               </div>
             </div>
+          </div>
+        </section>
+
+        <section class="set-page" data-page="schedule" aria-labelledby="pSchedule" hidden>
+          <h3 id="pSchedule">Schedule</h3>
+          <p class="set-page-help">Once pauses what didn't finish at the stop time. Every day goes on the next day. Sleep and Shut down wait 60 seconds so you can cancel. If Downy was closed at the start time, it starts the scheduled downloads when it opens, unless the stop time has passed.</p>
+          <div class="card">
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Start at</span>
+              </span>
+              <input type="time" class="set-input" id="schStart" name="schStart" required>
+            </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Repeat</span>
+              </span>
+              <select class="set-input" id="schRepeat" name="schRepeat">
+                <option value="daily">Every day</option>
+                <option value="once">Once</option>
+              </select>
+            </label>
+            <div class="field">
+              <label class="field-text" for="schStopOn">
+                <span class="field-label">Stop at</span>
+                <span class="field-help">Pauses scheduled downloads that are still running</span>
+              </label>
+              <div class="set-stop">
+                <input type="checkbox" class="switch" id="schStopOn" name="schStopOn" aria-label="Use a stop time">
+                <input type="time" class="set-input" id="schStop" name="schStop" aria-label="Stop time" required>
+              </div>
+            </div>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">When the scheduled downloads finish</span>
+              </span>
+              <select class="set-input" id="schAfter" name="schAfter">
+                <option value="nothing">Do nothing</option>
+                <option value="sleep">Sleep</option>
+                <option value="shutdown">Shut down</option>
+              </select>
+            </label>
           </div>
         </section>
 

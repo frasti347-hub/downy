@@ -61,7 +61,7 @@ It checks that the Downy and file server PIDs from `run.json` are alive, the API
 
 ## Drive
 
-All page commands talk to the main window over DevTools. Add `--target prompt` to talk to the confirm window instead. Clicks are real mouse events at the element's centre and keys are real key events, so they go through the same handlers a user triggers. The helper refuses to click an element that is missing, hidden or disabled.
+All page commands talk to the main window over DevTools. Add `--target prompt` to talk to the confirm window instead, or `--target countdown` for the sleep or shut down countdown. Clicks are real mouse events at the element's centre and keys are real key events, so they go through the same handlers a user triggers. The helper refuses to click an element that is missing, hidden or disabled.
 
 ```bash
 $V type '#url' "$B/file/small.bin"     # clicks the field, then inserts the text at the cursor
@@ -142,7 +142,9 @@ Run cleanup after every run, failed ones too, so no Electron or file server stay
 
 ## Gotchas
 
-- Launch creates a new run each time, so a restart with the same data folder is not built in. To prove that something survives a quit, read `data/downloads.json` after `cleanup` has closed the window and before it deletes `data/`, or quit with `$V click '[data-win=close]'` and read the file then.
+- `$V restart` quits Downy gracefully and starts it again on the same data folder and ports, so the run, its evidence and the file server stay. Use it to prove that something survives a quit. It fails with "did not quit" when Downy is still alive 10 s after the window closed.
+- Every launch sets `DOWNY_FAKE_POWER` to `evidence/power.log`, so the schedule's Sleep and Shut down write a line there instead of acting on the machine.
+- `key` also takes the digits and A or P, for time fields, which ignore inserted text.
 - After a launch, Downy runs `winget upgrade yt-dlp.yt-dlp` once a day when yt-dlp came from winget, and checks GitHub for updates only in an installed build. From source the updater is off.
 - A link that answers with HTML is refused with "This link opens a web page, not a file" in `#composerHint`, unless its name ends in `.html` or `.htm` (`draftFile` in `app/src/main/manager.js`). Use `login` to prove the refusal; `page.html` downloads.
 - Screenshots come from the page, so the native title bar area and other windows are not in them. The window is frameless, so the title bar in the screenshot is Downy's own.
