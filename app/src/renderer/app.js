@@ -1172,9 +1172,17 @@ function updateMini(r, d, ctx) {
   paintPick(r, d);
   paintThumbOnce(r, d);
   const highlight = searching() && d.status === "done";
-  const sig = [d.status, d.title, highlight ? state.query : ""].join("|");
+  const marks = highlight ? state.terms.join(" ") : "";
+  const sig = [d.status, d.title].join("|");
   if (r.sig !== sig) {
     r.sig = sig;
+    r.marks = null;
+    renderActions(r, d);
+    r.stateKey = null;
+  }
+  // Typing changes only the marks, so the row's buttons are not rebuilt on each key.
+  if (r.marks !== marks) {
+    r.marks = marks;
     if (highlight) {
       r.title.replaceChildren();
       markText(r.title, d.title, state.terms);
@@ -1182,13 +1190,11 @@ function updateMini(r, d, ctx) {
       r.title.textContent = d.title;
     }
     r.title.title = d.title;
-    renderActions(r, d);
-    r.stateKey = null;
   }
 
   let key;
   if (d.status === "queued") key = `q|${ctx.place}`;
-  else if (d.status === "done") key = highlight ? `d|${savedIn(d)}|${state.query}|${d.filename || ""}|${d.url || ""}|${d.title || ""}` : `d|${savedIn(d)}`;
+  else if (d.status === "done") key = highlight ? `d|${savedIn(d)}|${marks}|${d.filename || ""}|${d.url || ""}|${d.title || ""}` : `d|${savedIn(d)}`;
   else key = `${d.status}|${d.error}`;
   if (r.stateKey !== key) {
     r.stateKey = key;
