@@ -14,7 +14,14 @@ const WHERE = {
 };
 
 // Plain Node, as in the tests, gets the path of the Electron binary here and has no app.
-const installed = () => !!require("electron").app?.isPackaged;
+// CI skips that binary, and then requiring electron throws, which also means no installed build.
+function installed() {
+  try {
+    return !!require("electron").app?.isPackaged;
+  } catch {
+    return false;
+  }
+}
 
 function testVar(name) {
   const where = WHERE[name];
