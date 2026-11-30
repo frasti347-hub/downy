@@ -20,6 +20,7 @@
 //   node downy-verify.mjs cleanup              quit Downy and the file server, delete data/ and downloads/
 //
 // The current run is the one named in <repo>/.verify/current, or DOWNY_VERIFY_RUN.
+// --target prompt is the confirm window, --target countdown the sleep or shut down countdown.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -107,7 +108,7 @@ function get(url, { headers = {}, method = "GET", body } = {}) {
 async function target(run, kind = "main") {
   const res = await get(`http://127.0.0.1:${run.cdpPort}/json/list`);
   const pages = JSON.parse(res.body).filter((t) => t.type === "page");
-  const want = kind === "prompt" ? "/renderer/prompt.html" : "/renderer/index.html";
+  const want = `/renderer/${kind === "main" ? "index" : kind}.html`;
   const t = pages.find((p) => p.url.endsWith(want));
   if (!t) throw new Error(`no ${kind} window. Open pages: ${pages.map((p) => p.url).join(", ") || "none"}`);
   return t;
