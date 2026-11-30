@@ -24,13 +24,14 @@
 .pl-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-dur { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-.pl-check {
-  appearance: none; position: relative; width: 16px; height: 16px; margin: 0; border-radius: 5px;
+/* .composer input styles the link field, so the check box undoes its grid area and size. */
+.composer .pl-check {
+  grid-area: auto; appearance: none; position: relative; width: 16px; height: 16px; margin: 0; padding: 0; border-radius: 5px;
   border: 1.5px solid #ffffff38; background: #03030a8c; cursor: pointer;
 }
-.pl-row:hover .pl-check { border-color: #b4aaff80; }
-.pl-check:checked { border-color: #0000; background: var(--glow-fill); box-shadow: var(--glow-edge); }
-.pl-check:checked::after {
+.pl-row:hover .pl-check:not(:checked) { border-color: #b4aaff80; }
+.composer .pl-check:checked { border-color: #0000; background: var(--glow-fill); box-shadow: var(--glow-edge); }
+.composer .pl-check:checked::after {
   content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px;
   border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
 }
