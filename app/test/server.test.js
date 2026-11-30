@@ -76,7 +76,7 @@ async function start(t, overrides = {}) {
       openFile: async (spec) => (calls.push(["prompts.openFile", spec]), { id: "p2" }),
       status: (id) => ({ id, state: "open" }),
     },
-    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen") },
+    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist") },
   };
   const running = await startServer(deps);
   t.after(() => new Promise((resolve) => {
@@ -181,6 +181,30 @@ test("a download starts at once, or opens the confirm window when asked to", asy
   res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/a.zip", filename: { toString: null } } });
   assert.equal(res.status, 400);
   assert.deepEqual((await ext("/api/prompt", { method: "POST", body: { id: "p2" } })).json, { id: "p2", state: "open" });
+});
+
+test("a playlist or channel link opens the playlist picker in the app", async (t) => {
+  const { ext, calls } = await start(t);
+  const open = (url) => ext("/api/playlist", { method: "POST", body: { url } });
+  for (const [url, list] of [
+    ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc_1-2&index=4", "https://www.youtube.com/playlist?list=PLabc_1-2"],
+    ["https://www.youtube.com/playlist?list=PLabc_1-2", "https://www.youtube.com/playlist?list=PLabc_1-2"],
+    ["https://www.youtube.com/@3blue1brown", "https://www.youtube.com/@3blue1brown/videos"],
+  ]) {
+    const res = await open(url);
+    assert.deepEqual(res.json, { ok: true });
+    assert.deepEqual(calls.at(-1), ["playlist", list]);
+  }
+
+  const before = calls.length;
+  for (const body of [{ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }, { url: "https://vimeo.com/playlist?list=PLabc" }, { url: "file:///C:/x" }, {}]) {
+    const res = await ext("/api/playlist", { method: "POST", body });
+    assert.equal(res.status, 400);
+    assert.match(res.json.error, /not a YouTube playlist or channel/);
+  }
+  const wrong = await ext("/api/playlist", { method: "POST", token: "wrong", body: { url: "https://www.youtube.com/playlist?list=PLabc" } });
+  assert.equal(wrong.status, 401);
+  assert.equal(calls.slice(before).filter((c) => c[0] === "playlist").length, 0);
 });
 
 test("control calls reach the manager with a string id", async (t) => {

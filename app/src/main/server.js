@@ -1,7 +1,7 @@
 // Local HTTP API on 127.0.0.1:9614 for the Chrome extension.
 const http = require("http");
 const crypto = require("crypto");
-const { isHttpUrl, buildOptions, publicOptions } = require("./formats");
+const { isHttpUrl, playlistUrl, buildOptions, publicOptions } = require("./formats");
 const { testVar } = require("./dev");
 
 const HOST = "127.0.0.1";
@@ -158,6 +158,13 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
           const d = await manager.addFile(spec);
           if (settings.get().showOnStart) actions.show(d.id);
           return send(req, res, 200, d);
+        }
+        // Opens the playlist picker in the app. The app asks yt-dlp for the list itself.
+        case "/api/playlist": {
+          const list = playlistUrl(String(data.url || ""));
+          if (!list) throw new Error("That is not a YouTube playlist or channel");
+          actions.playlist(list);
+          break;
         }
         case "/api/prompt": return send(req, res, 200, prompts.status(id));
         case "/api/pause": manager.pause(id); break;
