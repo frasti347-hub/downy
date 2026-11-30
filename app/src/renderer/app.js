@@ -321,11 +321,12 @@ function buildBatches() {
     b.saved = count((d) => d.status === "done");
     b.failed = count((d) => d.status === "error");
     b.cancelled = count((d) => d.status === "cancelled");
-    b.waiting = count((d) => d.status === "queued" || d.status === "scheduled");
+    b.waiting = count((d) => d.status === "queued");
     b.paused = count((d) => d.status === "paused");
+    b.scheduled = count((d) => d.status === "scheduled");
     b.live = b.files.filter((d) => LIVE.has(d.status));
     b.mode = b.files[0].batchMode === "all" ? "all" : "one";
-    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : "finished";
+    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : b.scheduled ? "scheduled" : "finished";
     const { label, cut } = batchName(b.files);
     b.label = label;
     b.short = (d) => (cut ? d.title.slice(cut) : d.title);
@@ -1279,6 +1280,8 @@ function updateBatchRow(c, b, est) {
     rate.push(el("span", "", left != null ? `${span(left)} left, ${pos}` : pos));
   } else if (b.state === "paused") {
     rate.push(el("span", "held", `Paused, ${through} of ${n} through`));
+  } else if (b.state === "scheduled") {
+    rate.push(el("span", "", scheduleWhen()));
   } else {
     if (b.saved) rate.push(el("span", "ok", `${b.saved} saved`));
     if (b.failed) rate.push(el("span", "bad", `${b.failed} failed`));
@@ -1303,6 +1306,8 @@ function updateBatchRow(c, b, est) {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else if (b.state === "paused") {
     acts.push(["Resume batch", "play", "", () => call(downy.resumeBatch, b.id)]);
+    acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
+  } else if (b.state === "scheduled") {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else {
     if (b.failed) acts.push(["Retry failed", "retry", "text", () => call(downy.retryBatch, b.id)]);
