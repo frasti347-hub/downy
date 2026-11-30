@@ -1,0 +1,37 @@
+/* The playlist picker inside the composer. Its list and check boxes match the ZIP file tree. */
+.pick[aria-pressed="true"] { border-color: #0000; background: var(--glow-fill); box-shadow: var(--glow-edge); }
+.pick[aria-pressed="true"] span { color: var(--accent-ink); }
+.pick-whole { margin-left: auto; align-self: flex-start; }
+.pick-whole + .pick-trim { margin-left: 12px; }
+
+.pl-bar { display: flex; align-items: center; gap: 14px; margin: 14px 4px 8px; }
+.pl-count { margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+.pl-list {
+  max-height: min(40vh, 340px); overflow-y: auto; padding: 4px 0; border-radius: 12px;
+  background: var(--plate); border: 1px solid var(--line-soft); box-shadow: inset 0 1px 0 #ffffff0a;
+}
+.pl-list::-webkit-scrollbar { width: 8px; }
+.pl-list::-webkit-scrollbar-thumb { background: #b4aaff26; border-radius: 8px; border: 2px solid #0000; background-clip: padding-box; }
+.pl-row {
+  display: grid; grid-template-columns: 16px 64px minmax(0, 1fr) auto; align-items: center; column-gap: 10px;
+  min-height: 46px; padding: 5px 14px 5px 12px; font-size: 13px; color: var(--text); cursor: pointer;
+}
+.pl-row:hover { background: #b4aaff0d; }
+.pl-row:has(.pl-check:not(:checked)) { color: var(--faint); }
+.pl-row:has(.pl-check:not(:checked)) img { opacity: .45; }
+.pl-row img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; background: var(--track); }
+.pl-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-dur { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.pl-check {
+  appearance: none; position: relative; width: 16px; height: 16px; margin: 0; border-radius: 5px;
+  border: 1.5px solid #ffffff38; background: #03030a8c; cursor: pointer;
+}
+.pl-row:hover .pl-check { border-color: #b4aaff80; }
+.pl-check:checked { border-color: #0000; background: var(--glow-fill); box-shadow: var(--glow-edge); }
+.pl-check:checked::after {
+  content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.pl-check:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
