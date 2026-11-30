@@ -1699,6 +1699,8 @@ function flash(id) {
 // --------------------------------------------------------------- settings
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
+const RATE_UNITS = { KB: 1024, MB: 1048576 };
+const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
 
 function renderSettings() {
   const s = state.settings;
@@ -1708,7 +1710,14 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of ["organize", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  const unit = s.limitUnit === "KB" ? "KB" : "MB";
+  const speedIn = f.elements.speedLimit;
+  const unitSel = f.elements.limitUnit;
+  if (document.activeElement !== speedIn) speedIn.value = formatRateValue(s.speedLimit, unit);
+  unitSel.value = unit;
+  speedIn.disabled = !s.limitOn;
+  unitSel.disabled = !s.limitOn;
   roll(f.elements.connections, s.connections);
   roll(f.elements.maxActive, s.maxActive);
   for (const b of f.querySelectorAll("[data-step]")) {
@@ -2073,9 +2082,30 @@ function wire() {
     showExtensionStep("settings");
   };
   const form = $("settingsForm");
-  for (const name of ["organize", "allNetworks", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of ["organize", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
+  const saveRate = () => {
+    const speedIn = form.elements.speedLimit;
+    const unitSel = form.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const limitUnit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
+      speedIn.value = formatRateValue(state.settings.speedLimit, savedUnit);
+      unitSel.value = savedUnit;
+      return;
+    }
+    saveSetting({ speedLimit: Math.round(value * RATE_UNITS[limitUnit]), limitUnit });
+  };
+  form.elements.speedLimit.addEventListener("change", saveRate);
+  form.elements.limitUnit.addEventListener("change", saveRate);
+  form.elements.speedLimit.addEventListener("keydown", (e) => {
+    // Keep Enter from submitting the dialog form and closing Settings.
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    e.target.blur();
+  });
   for (const b of form.querySelectorAll("[data-step]")) {
     b.onclick = () => {
       const key = b.dataset.step;

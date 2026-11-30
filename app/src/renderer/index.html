@@ -158,6 +158,25 @@
               </span>
               <input type="checkbox" class="switch" name="allNetworks">
             </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Limit download speed</span>
+                <span class="field-help">Caps all downloads together so calls and games stay smooth.</span>
+              </span>
+              <input type="checkbox" class="switch" name="limitOn">
+            </label>
+            <div class="field">
+              <span class="field-text">
+                <span class="field-label" id="speedLimitLabel">Speed limit</span>
+              </span>
+              <div class="rate-pair" role="group" aria-labelledby="speedLimitLabel">
+                <input type="number" class="rate-input" name="speedLimit" min="1" step="any" aria-label="Speed limit">
+                <select class="rate-unit" name="limitUnit" aria-label="Speed limit unit">
+                  <option value="KB">KB/s</option>
+                  <option value="MB">MB/s</option>
+                </select>
+              </div>
+            </div>
           </div>
         </section>
 

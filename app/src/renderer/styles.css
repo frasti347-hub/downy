@@ -647,6 +647,14 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .stepper button:disabled { opacity: .35; cursor: default; background: transparent; }
 .stepper button .ic { width: 14px; height: 14px; }
 .stepper output { min-width: 26px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rate-pair { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 11px; background: #03030a8c; flex: none; overflow: hidden; }
+.rate-pair:focus-within { border-color: var(--line-accent); }
+.rate-pair:has(:disabled) { opacity: .45; }
+.rate-input { width: 74px; height: 30px; padding: 0 8px 0 10px; border: 0; background: transparent; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; user-select: text; }
+.rate-unit { height: 30px; padding: 0 8px; border: 0; border-left: 1px solid var(--line); background: transparent; font: inherit; font-size: 13px; font-weight: 500; color: var(--text-soft); cursor: pointer; }
+.rate-input:focus-visible, .rate-unit:focus-visible { outline-offset: -2px; }
+.rate-input:disabled, .rate-unit:disabled { cursor: not-allowed; }
+.rate-unit option { background: #0b0a1e; color: var(--text); }
 
 /* -------------------------------------------------------- welcome dialog */
 
