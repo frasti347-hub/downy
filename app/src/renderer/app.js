@@ -558,7 +558,11 @@ function renderStatus(view, est) {
   $("statusLabel").textContent = label;
   if ($("statusBig").textContent !== big) $("statusBig").textContent = big;
   const sub = [];
-  if (state.speed && live.length) sub.push(`${size(state.speed)}/s`);
+  if (state.speed && live.length) {
+    sub.push(state.settings?.limitOn
+      ? `${size(state.speed)}/s, limit ${size(state.settings.speedLimit)}/s`
+      : `${size(state.speed)}/s`);
+  }
   if (togo) sub.push(`${some ? "at least " : ""}${size(togo)} to go`);
   $("statusSub").textContent = sub.join(", ");
 
@@ -994,7 +998,15 @@ function rowDetails(d) {
     parts.push(`${Math.floor(d.progress * 100)}%`);
   }
   if (d.status === "paused" && !(d.kind === "file" && d.resumable === false)) parts.push("Resumes where it stopped");
+  if (d.limit) parts.push(`Limited to ${size(d.limit)}/s`);
   return parts.join(", ");
+}
+
+function effectiveLimit(d) {
+  const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+  const p = d.limit || 0;
+  if (p && g) return Math.min(p, g);
+  return p || g;
 }
 
 // A running or paused file: picture, name, speed and time left, and its pixel bar.
@@ -1034,6 +1046,15 @@ function updateRow(r, d) {
   if (d.status === "downloading") {
     rate.push(el("b", "", d.speed ? `${size(d.speed)}/s` : d.indeterminate ? "Fetching the clip" : "Connecting"));
     if (d.speed) rate.push(el("span", "", eta(d.eta)));
+    const cap = effectiveLimit(d);
+    if (cap) {
+      const chip = el("span", "limit-chip", `Limit ${size(cap)}/s`);
+      const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+      chip.title = d.limit && (!g || d.limit <= g)
+        ? `This download is capped at ${size(cap)}/s`
+        : `All downloads share a ${size(cap)}/s limit`;
+      rate.push(chip);
+    }
   } else rate.push(el("span", "", statusLine(d)[1]));
   r.rate.replaceChildren(...rate);
   r.rate.title = rowDetails(d);
@@ -1105,6 +1126,7 @@ function updateMini(r, d, ctx) {
       r.state.title = d.status === "error" ? text : "";
     }
   }
+  if (d.status === "queued") r.state.title = d.limit ? rowDetails(d) : "";
 
   const sz = FAILED.has(d.status) ? "" : d.expected ? size(d.expected) : "";
   if (r.size.textContent !== sz) r.size.textContent = sz;
@@ -1948,6 +1970,7 @@ async function finishExtensionStep() {
 async function saveSetting(patch) {
   state.settings = await call(downy.setSettings, patch);
   renderSettings();
+  render();
   defaultHint();
 }
 
@@ -2176,6 +2199,7 @@ function wire() {
   downy.onSettings((s) => {
     state.settings = s;
     renderSettings();
+    render();
   });
   downy.onInstall((st) => {
     state.install = st;
