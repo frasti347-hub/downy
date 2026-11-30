@@ -58,6 +58,10 @@
         <span class="view-meta" id="viewMeta"></span>
         <span class="view-acts" id="viewActs"></span>
       </div>
+      <div class="search" id="searchBox" hidden>
+        <input id="search" type="search" placeholder="Search finished files" aria-label="Search finished files" spellcheck="false" autocomplete="off">
+        <button type="button" id="searchClear" aria-label="Clear search" data-icon="x" hidden></button>
+      </div>
       <div class="chips" id="folderChips" role="group" aria-label="Folders" hidden></div>
     </section>
 
@@ -317,6 +321,7 @@
 <script src="motion.js"></script>
 <script src="times.js"></script>
 <script src="names.js"></script>
+<script src="search.js"></script>
 <script src="filetree.js"></script>
 <script src="trimmer.js"></script>
 <script src="app.js"></script>

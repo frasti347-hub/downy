@@ -3,11 +3,12 @@
 // Every run lives in <repo>/.verify/<run-id>/ with data/, downloads/ and evidence/.
 // Cleanup deletes data/ and downloads/ and keeps evidence/.
 //
-//   node downy-verify.mjs launch [--fresh]     start Downy + the local file server, wait until usable
+//   node downy-verify.mjs launch [--fresh] [--history file.json]   start Downy + the local file server, wait until usable
+//                                              --history starts Downy with that file as its downloads.json
 //   node downy-verify.mjs doctor               read-only health check of the current run
 //   node downy-verify.mjs click <css> [--text "Button text"] [--target prompt]
 //   node downy-verify.mjs type <css> <text> [--replace] [--target prompt]   --replace presses Ctrl+A first
-//   node downy-verify.mjs key <Enter|Escape|Tab|ArrowLeft|...|Shift+ArrowRight> [--target prompt]
+//   node downy-verify.mjs key <Enter|Escape|Tab|ArrowLeft|...|Shift+ArrowRight|Ctrl+F> [--target prompt]
 //   node downy-verify.mjs drag <css> <dx> [--dy n] [--steps n] [--shot name] [--target prompt]   --shot captures mid-drag
 //   node downy-verify.mjs eval <js> [--target prompt]
 //   node downy-verify.mjs wait <js> [--timeout ms] [--target prompt]
@@ -237,8 +238,9 @@ const MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 8 };
 // whatever has the focus, so focus the element first, for example by clicking it.
 async function key(run, name, kind) {
   const parts = name.split("+");
-  const k = KEYS[parts.pop()];
-  if (!k || !parts.every((m) => MODIFIERS[m])) throw new Error(`unknown key ${name}. Known: ${Object.keys(KEYS).join(", ")}, after ${Object.keys(MODIFIERS).join("+, ")}+`);
+  const last = parts.pop();
+  const k = KEYS[last] || (/^[a-z]$/i.test(last) && { key: last.toLowerCase(), code: `Key${last.toUpperCase()}`, windowsVirtualKeyCode: last.toUpperCase().charCodeAt(0) });
+  if (!k || !parts.every((m) => MODIFIERS[m])) throw new Error(`unknown key ${name}. Known: ${Object.keys(KEYS).join(", ")} or a letter, after ${Object.keys(MODIFIERS).join("+, ")}+`);
   const modifiers = parts.reduce((n, m) => n | MODIFIERS[m], 0);
   await withPage(run, kind, async (c) => {
     await c.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, modifiers });
@@ -402,6 +404,7 @@ async function serve(dir) {
 
 async function launch() {
   const fresh = !!flag("--fresh");
+  const history = flag("--history");
   const id = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
   const dir = path.join(VERIFY, `run-${id}`);
   for (const sub of ["data", "downloads", "evidence"]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
@@ -418,6 +421,8 @@ async function launch() {
       closeToTray: false, // closing the window quits, so cleanup can quit gracefully
     }, null, 2));
   }
+
+  if (typeof history === "string") fs.copyFileSync(path.resolve(history), path.join(data, "downloads.json"));
 
   // The file server outlives this command, so it runs as its own detached process.
   const srv = spawn(process.execPath, [fileURLToPath(import.meta.url), "__serve", dir], { detached: true, stdio: "ignore", windowsHide: true });
