@@ -232,6 +232,10 @@ const KEYS = {
   End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
   PageUp: { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 },
   PageDown: { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 },
+  // Digits and A, P fill a time field one part at a time, as typing into it does.
+  ...Object.fromEntries([..."0123456789"].map((d) => [d, { key: d, code: `Digit${d}`, windowsVirtualKeyCode: 48 + Number(d), text: d }])),
+  A: { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, text: "a" },
+  P: { key: "p", code: "KeyP", windowsVirtualKeyCode: 80, text: "p" },
 };
 const MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 8 };
 
