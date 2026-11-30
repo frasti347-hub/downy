@@ -9,6 +9,7 @@ const { BrowserWindow, screen, ipcMain, dialog } = require("electron");
 const { buildOptions, publicOptions, storyboard } = require("./formats");
 const { parseClip } = require("./clip");
 const { readZip, zipView, chooseEntries } = require("./zip");
+const subtitles = require("./subtitles");
 const { fromApp } = require("./guard");
 const { testVar } = require("./dev");
 
@@ -83,11 +84,14 @@ class Prompts {
     if (!options.some((o) => o.id === optionId)) throw new Error("That format is not available for this video");
     const targets = {};
     for (const o of options) targets[o.id] = this.manager.target(await this.manager.draftVideo(url, o.id));
+    const list = subtitles.tracks(info);
     return this.open({
       kind: "video", url, site: siteOf(url),
       view: {
         kind: "video", title: info.title || url, thumbnail: info.thumbnail || "", site: siteOf(url), duration: info.duration || 0, storyboard: storyboard(info),
         options: publicOptions(options), optionId, targets,
+        subtitles: subtitles.publicTracks(list),
+        subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
       },
     });
   }
@@ -224,8 +228,9 @@ class Prompts {
       const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "" };
       if (box.entries.length === 1 && !box.collecting) {
         const item = box.entries[0];
+        const subs = Array.isArray(choice.subtitles) && choice.subtitles.every((x) => typeof x === "string") ? choice.subtitles : undefined;
         const d = item.kind === "video"
-          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom, choice.clip)
+          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom, choice.clip, subs)
           : this.manager.commit(item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft, custom);
         this.started(item, d);
         box.win?.close();
