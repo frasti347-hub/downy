@@ -14,8 +14,8 @@ Compare the change with the coverage record below. It touches the model when it 
 To see what changed in the covered code since the model was last confirmed:
 
 ```bash
-git diff 47a5ab1 -- app/src/main/manager.js app/src/main/main.js app/src/main/segmented.js app/src/main/scheduler.js
-git diff 47a5ab1 -- app/src/renderer/app.js | grep -n -i -E "dismiss|b\.state"
+git diff cdf49de -- app/src/main/manager.js app/src/main/main.js app/src/main/segmented.js app/src/main/scheduler.js
+git diff cdf49de -- app/src/renderer/app.js | grep -n -i -E "dismiss|b\.state"
 ```
 
 Changes to formats, file names, progress, `tick()`, folders or yt-dlp arguments do not touch the model.
@@ -59,7 +59,7 @@ Each property is an invariant at the end of `formal/JobLifecycle.tla`, with the 
 
 ## Coverage record
 
-The sync commit is `47a5ab1`. At that commit the model matches the code in the table. Each action in the spec is one synchronous stretch of code, from where a method starts or an await returns to the next await or the end.
+The sync commit is `cdf49de`. At that commit the model matches the code in the table. Each action in the spec is one synchronous stretch of code, from where a method starts or an await returns to the next await or the end.
 
 | Model | Code |
 | --- | --- |
