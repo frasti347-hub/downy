@@ -10,6 +10,7 @@ const WHERE = {
   DOWNY_SCREENSHOT_EVERY: "source",
   DOWNY_EVAL: "source",
   DOWNY_PROMPT_EVAL: "source",
+  DOWNY_FAKE_POWER: "source",
 };
 
 // Plain Node, as in the tests, gets the path of the Electron binary here and has no app.
