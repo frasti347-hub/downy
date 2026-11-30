@@ -1,7 +1,7 @@
 {
   "name": "downy",
   "productName": "Downy",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Downy download manager for YouTube videos",
   "main": "src/main/main.js",
   "private": true,
