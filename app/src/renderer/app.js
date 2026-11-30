@@ -1136,12 +1136,15 @@ function renderActions(r, d) {
       a.push(top);
     }
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "downloading") {
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "paused") {
     a.push(actionButton("Resume", "play", () => call(downy.resume, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "error") {
     a.push(textButton("Retry", "retry", () => call(downy.resume, id)));
@@ -1702,6 +1705,28 @@ const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
 const RATE_UNITS = { KB: 1024, MB: 1048576 };
 const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
 
+let limitTargetId = null;
+
+function openLimitDialog(id) {
+  const d = state.downloads.find((x) => x.id === id);
+  if (!d) return;
+  limitTargetId = id;
+  const form = $("limitForm");
+  const speedIn = form.elements.speedLimit;
+  const unitSel = form.elements.limitUnit;
+  if (d.limit) {
+    const unit = d.limit >= RATE_UNITS.MB ? "MB" : "KB";
+    speedIn.value = formatRateValue(d.limit, unit);
+    unitSel.value = unit;
+  } else {
+    speedIn.value = "1";
+    unitSel.value = "MB";
+  }
+  $("limitDialog").showModal();
+  speedIn.focus();
+  speedIn.select();
+}
+
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
@@ -2036,6 +2061,36 @@ function wire() {
     if (e.target === dialog) dialog.close();
   });
   $("openSettings").onclick = openSettings;
+
+  const limitDialog = $("limitDialog");
+  const limitForm = $("limitForm");
+  limitDialog.addEventListener("click", (e) => {
+    if (e.target === limitDialog) limitDialog.close();
+  });
+  $("limitClear").onclick = async () => {
+    if (!limitTargetId) return;
+    try {
+      await call(downy.setLimit, limitTargetId, 0);
+      limitDialog.close();
+    } catch {}
+  };
+  limitForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!limitTargetId) return;
+    const speedIn = limitForm.elements.speedLimit;
+    const unitSel = limitForm.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const unit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      speedIn.focus();
+      speedIn.select();
+      return;
+    }
+    try {
+      await call(downy.setLimit, limitTargetId, Math.round(value * RATE_UNITS[unit]));
+      limitDialog.close();
+    } catch {}
+  });
   const chooseFolder = async () => {
     state.settings = await call(downy.chooseFolder);
     renderSettings();
