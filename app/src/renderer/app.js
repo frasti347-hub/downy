@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const { parseQuery, siteOf, findTerms, matchFields } = window;
 const state = {
   downloads: [],
   settings: null,
@@ -10,6 +11,8 @@ const state = {
   toolsMode: "first", // "first" run, "missing" at a later start, or "settings"
   tab: "downloads", // "downloads", "done" or "failed"
   folder: null, // a folder picked on the Finished tab, such as "YouTube/1080p"
+  query: "", // search text on the Finished tab
+  terms: [], // parsed terms of state.query
   picker: null, // { url, info, trim, clip, error, run, seq }
   rows: new Map(), // row parts by download id
   secs: new Map(), // list sections by id
@@ -166,7 +169,7 @@ const inFolder = (d, key) => folderOf(d) === key || folderOf(d).startsWith(key +
 
 // The folders finished files are in, as the disk has them: Downloads, then YouTube and
 // Videos with one folder per format, then folders picked in the confirm window.
-function folderKeys(done) {
+function folderKeys(done, counted = done) {
   const fc = {};
   for (const d of done) {
     const dir = folderOf(d);
@@ -187,7 +190,57 @@ function folderKeys(done) {
   }
   keys.push(...Object.keys(fc).filter((k) => !k.includes("/") && !known.has(k) && !VIDEO_GROUPS.includes(k)).sort((a, b) => a.localeCompare(b)));
   if (fc.Other) keys.push("Other");
-  return keys.map((k) => ({ key: k, count: done.filter((d) => inFolder(d, k)).length }));
+  return keys.map((k) => ({ key: k, count: counted.filter((d) => inFolder(d, k)).length }));
+}
+
+// ------------------------------------------------------------------ search
+
+const searchCache = new Map();
+
+function fieldsOf(d) {
+  const dir = folderOf(d);
+  const key = [d.title, d.filename, d.url, dir].join("\n");
+  let entry = searchCache.get(d.id);
+  if (!entry || entry.key !== key) {
+    entry = {
+      key,
+      fields: [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(dir)]
+        .map((s) => (s || "").toLocaleLowerCase()),
+    };
+    searchCache.set(d.id, entry);
+  }
+  return entry.fields;
+}
+
+const searching = () => state.tab === "done" && state.terms.length > 0;
+const found = (d) => matchFields(fieldsOf(d), state.terms);
+
+function setQuery(q) {
+  state.query = q;
+  state.terms = parseQuery(q);
+}
+
+function clearSearch(focus = false) {
+  setQuery("");
+  $("search").value = "";
+  render();
+  if (focus) $("search").focus();
+}
+
+function markText(parent, text, terms) {
+  if (!text) return;
+  const ranges = findTerms(text, terms);
+  if (!ranges.length) {
+    parent.append(text);
+    return;
+  }
+  let pos = 0;
+  for (const [start, end] of ranges) {
+    if (start > pos) parent.append(text.slice(pos, start));
+    parent.append(el("mark", "", text.slice(start, end)));
+    pos = end;
+  }
+  if (pos < text.length) parent.append(text.slice(pos));
 }
 
 // ------------------------------------------------------------------- list
@@ -245,7 +298,8 @@ function viewOf() {
 
 function groups(view) {
   if (view === "done") {
-    const items = state.downloads.filter((d) => d.status === "done" && (!state.folder || inFolder(d, state.folder))).sort(newest);
+    const match = searching();
+    const items = state.downloads.filter((d) => d.status === "done" && (!state.folder || inFolder(d, state.folder)) && (!match || found(d))).sort(newest);
     const days = new Map();
     for (const d of items) {
       const k = new Date(d.finished || d.created).toDateString();
@@ -625,10 +679,23 @@ function renderViewHead(view) {
   head.hidden = view !== "done" && view !== "failed";
   if (head.hidden) return;
   const done = state.downloads.filter((d) => d.status === "done");
-  const items = view === "done" ? done.filter((d) => !state.folder || inFolder(d, state.folder)) : state.downloads.filter((d) => FAILED.has(d.status));
+  const match = searching();
+  const folderDone = view === "done" ? done.filter((d) => !state.folder || inFolder(d, state.folder)) : [];
+  const items = view === "done" ? (match ? folderDone.filter(found) : folderDone) : state.downloads.filter((d) => FAILED.has(d.status));
   $("viewTitle").textContent = view === "done" ? (state.folder ? folderLabel(state.folder) : "Finished") : "Failed";
   const bytes = view === "done" ? sum(items, (d) => d.expected) : 0;
-  $("viewMeta").textContent = items.length ? [files(items.length), bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  if (view === "done" && match) {
+    const count = folderDone.length ? `${items.length.toLocaleString()} of ${folderDone.length.toLocaleString()} ${folderDone.length === 1 ? "file" : "files"}` : "";
+    $("viewMeta").textContent = count ? [count, bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  } else {
+    $("viewMeta").textContent = items.length ? [files(items.length), bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  }
+  $("searchBox").hidden = view !== "done";
+  if (view === "done") {
+    const input = $("search");
+    if (document.activeElement !== input && input.value !== state.query) input.value = state.query;
+    $("searchClear").hidden = !state.query;
+  }
 
   const a = [];
   const ids = () => items.map((d) => d.id);
@@ -653,14 +720,14 @@ function renderViewHead(view) {
   setActs($("viewActs"), a);
 
   const chips = $("folderChips");
-  const keys = view === "done" ? folderKeys(done) : [];
+  const keys = view === "done" ? folderKeys(done, match ? done.filter(found) : done) : [];
   chips.hidden = keys.length < 2;
   if (chips.hidden) return;
   const sig = keys.map((k) => `${k.key}:${k.count}`).join("|") + "@" + state.folder;
   if (chips.dataset.sig === sig) return;
   chips.dataset.sig = sig;
   const chip = (key, label, count) => {
-    const b = el("button", "chip", label);
+    const b = el("button", "chip" + (count === 0 ? " none" : ""), label);
     b.type = "button";
     if (count != null) b.append(el("span", "n", String(count)));
     b.setAttribute("aria-pressed", String(state.folder === key));
@@ -868,7 +935,24 @@ function render() {
   const empty = $("listEmpty");
   empty.hidden = gs.length > 0 || view === "idle";
   if (!empty.hidden) {
-    empty.textContent = view === "failed" ? "No failed downloads." : state.folder ? "Nothing in this folder yet." : "No finished downloads yet.";
+    if (searching()) {
+      const other = state.folder ? state.downloads.filter((d) => d.status === "done" && !inFolder(d, state.folder) && found(d)).length : 0;
+      const msg = `Nothing matches "${state.query.trim()}"` + (other ? ` ${other} in other folders.` : "");
+      const acts = el("span", "empty-acts");
+      if (other) {
+        const all = el("button", "sec-act", "Search all folders");
+        all.type = "button";
+        all.onclick = () => openTab("done");
+        acts.append(all);
+      }
+      const clr = el("button", "sec-act", "Clear search");
+      clr.type = "button";
+      clr.onclick = () => clearSearch(true);
+      acts.append(clr);
+      empty.replaceChildren(msg, acts);
+    } else {
+      empty.textContent = view === "failed" ? "No failed downloads." : state.folder ? "Nothing in this folder yet." : "No finished downloads yet.";
+    }
   }
   // A row that moved in the list loses focus, so a keyboard move gives it back.
   if (state.refocus) {
@@ -1082,10 +1166,16 @@ function updateMini(r, d, ctx) {
   else r.el.removeAttribute("aria-description");
   paintPick(r, d);
   paintThumbOnce(r, d);
-  const sig = [d.status, d.title].join("|");
+  const highlight = searching() && d.status === "done";
+  const sig = [d.status, d.title, highlight ? state.query : ""].join("|");
   if (r.sig !== sig) {
     r.sig = sig;
-    r.title.textContent = d.title;
+    if (highlight) {
+      r.title.replaceChildren();
+      markText(r.title, d.title, state.terms);
+    } else {
+      r.title.textContent = d.title;
+    }
     r.title.title = d.title;
     renderActions(r, d);
     r.stateKey = null;
@@ -1093,12 +1183,28 @@ function updateMini(r, d, ctx) {
 
   let key;
   if (d.status === "queued") key = `q|${ctx.place}`;
-  else if (d.status === "done") key = `d|${savedIn(d)}`;
+  else if (d.status === "done") key = highlight ? `d|${savedIn(d)}|${state.query}|${d.filename || ""}|${d.url || ""}|${d.title || ""}` : `d|${savedIn(d)}`;
   else key = `${d.status}|${d.error}`;
   if (r.stateKey !== key) {
     r.stateKey = key;
     if (d.status === "queued") setPlace(r, ctx.place);
-    else {
+    else if (d.status === "done" && highlight) {
+      const span = el("span");
+      span.append("Saved to ");
+      markText(span, savedIn(d), state.terms);
+      const site = siteOf(d.url);
+      if (site && findTerms(site, state.terms).length) {
+        span.append(", from ");
+        markText(span, site, state.terms);
+      }
+      const name = d.filename || "";
+      if (name && state.terms.some((t) => findTerms(name, [t]).length && !findTerms(d.title || "", [t]).length)) {
+        span.append(", as ");
+        markText(span, name, state.terms);
+      }
+      r.state.replaceChildren(span);
+      r.state.title = "";
+    } else {
       const [ic, text] = statusLine(d);
       r.state.innerHTML = d.status === "done" ? "" : icon(ic);
       r.state.append(el("span", "", text));
@@ -1979,10 +2085,37 @@ function wire() {
     const text = (listed || data?.getData("text/plain") || "").trim();
     if (/^https?:\/\//i.test(text)) takeLink(text);
   });
+  $("search").addEventListener("input", (e) => {
+    setQuery(e.target.value);
+    render();
+  });
+  $("searchClear").onclick = () => clearSearch(true);
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      openTab("done", state.tab === "done" ? state.folder : null);
+      const input = $("search");
+      input.focus();
+      input.select();
+      return;
+    }
     if (e.key !== "Escape") return;
-    if (state.picker) closePicker();
-    else if (state.select && !document.querySelector("dialog[open]")) endSelect();
+    if (state.picker) {
+      if (e.target === $("search")) e.preventDefault();
+      closePicker();
+    } else if (state.select && !document.querySelector("dialog[open]")) {
+      if (e.target === $("search")) e.preventDefault();
+      endSelect();
+    } else if (viewOf() === "done" && !document.querySelector("dialog[open]")) {
+      if (state.query) {
+        e.preventDefault();
+        clearSearch(document.activeElement === $("search"));
+      } else if (document.activeElement === $("search")) {
+        e.preventDefault();
+        $("search").blur();
+      }
+    }
   });
   $("selDone").onclick = endSelect;
   $("selResume").onclick = () => batchPicked("all");

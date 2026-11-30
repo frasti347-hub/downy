@@ -215,6 +215,26 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .chip .n { color: var(--faint); font-variant-numeric: tabular-nums; }
 .chip:hover { color: var(--text); border-color: var(--line-accent); }
 .chip[aria-pressed="true"] { border-color: #0000; background: linear-gradient(90deg, #8a7fe852, #6f8cff1f), #0d0b26; box-shadow: var(--s); color: var(--text); }
+.chip.none { opacity: .45; }
+.search {
+  display: flex; align-items: center; gap: 6px; margin-top: 14px; padding: 4px 8px 4px 16px;
+  border-radius: 16px; background: var(--glass-tint), var(--glass); box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(14px); text-shadow: none; user-select: text; transition: box-shadow .2s var(--ease);
+}
+.search:focus-within { box-shadow: var(--glass-shadow), 0 0 0 1px color-mix(in srgb, var(--accent-hi) 25%, transparent); }
+.search input {
+  width: 100%; height: 34px; border: 0; outline: 0; background: transparent; padding: 0;
+  font-size: 15px; color: var(--text);
+}
+.search input::placeholder { color: var(--faint); }
+.search input::-webkit-search-cancel-button { display: none; }
+.search button {
+  width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent;
+  color: var(--muted); display: grid; place-items: center; flex: none; padding: 0;
+}
+.search button .ic { width: 14px; height: 14px; }
+.search button:hover { color: var(--text); background: var(--line-soft); }
+.empty-acts { display: flex; justify-content: center; gap: 8px; margin-top: 14px; text-shadow: none; }
 
 /* ------------------------------------------------------------- composer */
 
@@ -447,6 +467,7 @@ body:has(.main:not([data-view="idle"])) .sky::after { opacity: 1; }
 .mini-state .ic { width: 13px; height: 13px; flex: none; }
 .mini-state span { overflow: hidden; text-overflow: ellipsis; }
 .mini[data-status="done"] .mini-state { color: var(--faint); }
+.mini mark { background: color-mix(in srgb, var(--accent) 32%, transparent); color: inherit; border-radius: 3px; padding: 0; }
 .mini[data-status="error"] .mini-state, .mini[data-status="cancelled"] .mini-state { color: var(--rose-hi); }
 .mini-size { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 /* The last cell shows the time. Hovering or focusing the row swaps it for the actions. */
