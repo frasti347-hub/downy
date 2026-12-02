@@ -28,8 +28,9 @@ function siteOf(url) {
 // and after "Start a batch" every download Downy catches joins it, from any site.
 // Each download keeps its own request id, so the extension can follow it.
 class Prompts {
-  constructor({ manager, cache, icon, onStart, settings }) {
+  constructor({ manager, cache, icon, onStart, settings, reveal }) {
     this.manager = manager;
+    this.reveal = reveal;
     this.cache = cache;
     this.icon = icon;
     this.onStart = onStart;
@@ -65,12 +66,19 @@ class Prompts {
     handle("prompt:clip", (box, raw) => this.clipView(box, raw));
     handle("prompt:submit", (box, choice) => this.submit(box, choice && typeof choice === "object" ? choice : {}));
     handle("prompt:cancel", (box) => box.win.close());
+    // "Show file" on the note about a download Downy already has.
+    handle("prompt:reveal", (_box, id) => this.reveal?.(String(id)));
     ipcMain.on("prompt:size", (e, height) => {
       if (!fromApp(e)) return;
       const box = this.boxOf(e.sender);
       const h = Math.round(Number(height));
       if (box && h > 0) box.win.setContentSize(WIDTH, Math.min(h, 720));
     });
+  }
+
+  // What the window says about downloads Downy already has of the same link, video or file.
+  dupes(spec) {
+    return this.settings?.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
   }
 
   boxOf(sender) {
@@ -92,6 +100,7 @@ class Prompts {
         options: publicOptions(options), optionId, targets,
         subtitles: subtitles.publicTracks(list),
         subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
+        dupes: this.dupes({ url }),
       },
     });
   }
@@ -114,14 +123,16 @@ class Prompts {
   }
 
   // A Chrome download. The link is checked first, so a link Downy can't use stays in Chrome.
-  async openFile(spec) {
-    const draft = await this.manager.draftFile(spec);
+  // draft is the checked link when the caller already has it.
+  async openFile(spec, draft) {
+    draft ??= await this.manager.draftFile(spec);
     const zip = await readZip(draft, spec.mime);
     return this.open({
       kind: "file", url: spec.url, draft, zip, site: siteOf(spec.url),
       view: {
         kind: "file", title: draft.filename, site: siteOf(spec.url), size: draft.expected || 0, ext: draft.ext || "",
         optionId: "file", targets: { file: this.manager.target(draft) }, zip: zip && zipView(zip),
+        dupes: this.dupes({ url: spec.url, filename: draft.filename, size: draft.expected }),
       },
     });
   }

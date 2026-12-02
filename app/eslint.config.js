@@ -60,7 +60,7 @@ module.exports = [
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: "script",
-      globals: { ...globals.browser, downy: "readonly", icon: "readonly", paintIcons: "readonly", batchName: "readonly", formatTime: "readonly", timeInWords: "readonly", fileTree: "readonly", trimmer: "readonly", openPlaylist: "readonly", renderPlaylist: "readonly", playlistLink: "readonly", roll: "readonly", morph: "readonly", popIcon: "readonly", placePill: "readonly" },
+      globals: { ...globals.browser, downy: "readonly", icon: "readonly", paintIcons: "readonly", batchName: "readonly", formatTime: "readonly", timeInWords: "readonly", fileTree: "readonly", trimmer: "readonly", openPlaylist: "readonly", renderPlaylist: "readonly", playlistLink: "readonly", openGrab: "readonly", renderGrab: "readonly", dupeNote: "readonly", dupeAction: "readonly", roll: "readonly", morph: "readonly", popIcon: "readonly", placePill: "readonly" },
     },
     // A page's own function may share a name with a newer browser global, like when().
     rules: { ...rules, "no-redeclare": ["error", { builtinGlobals: false }] },

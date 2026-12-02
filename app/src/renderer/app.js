@@ -1617,6 +1617,11 @@ async function addFile(url) {
     const res = await downy.addFile(url, undefined, state.scheduleMode);
     if (!res.ok) return setHint(res.error, true, "alert");
     if (res.data.zip) return openZip(url, res.data.zip);
+    if (res.data.dupe) {
+      state.picker = { url, dupe: res.data.dupe };
+      renderPicker();
+      return defaultHint();
+    }
     $("url").value = "";
     defaultHint();
     state.tab = "downloads";
@@ -1722,10 +1727,56 @@ function renderZip(p) {
   cancel.onclick = closePicker;
   const actions = el("div", "pick-actions");
   actions.append(some, whole, cancel);
-  p.replaceChildren(head, tree.el, actions);
+  p.replaceChildren(head, ...(zip.dupes?.length ? [dupeBox(zip.dupes)] : []), tree.el, actions);
   p.hidden = false;
   sync();
   some.focus();
+}
+
+// The amber note in a picker about a download Downy already has, with a button to it.
+function dupeBox(dupes) {
+  const box = el("p", "dup");
+  box.setAttribute("role", "status");
+  box.innerHTML = icon("info");
+  const go = el("button", "link", dupeAction(dupes));
+  go.type = "button";
+  const d = dupes[0];
+  go.onclick = () => (d.status === "done" ? downy.reveal(d.id) : flash(d.id));
+  box.append(el("span", "dup-text", dupeNote(dupes)), go);
+  return box;
+}
+
+// A pasted file link Downy already has: download it again, or leave it.
+function renderDupe(p) {
+  const { url, dupe } = state.picker;
+  const head = el("div", "pick-head");
+  const txt = el("div");
+  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", size(dupe.size) || "Size unknown"));
+  head.append(el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4)), txt);
+  const again = el("button", "btn primary", "Download again");
+  const cancel = el("button", "btn ghost", "Cancel");
+  for (const b of [again, cancel]) b.type = "button";
+  again.onclick = async () => {
+    again.disabled = true;
+    const res = await downy.addFile(url, undefined, state.scheduleMode, true);
+    if (state.picker?.dupe !== dupe) return;
+    if (!res.ok) {
+      again.disabled = false;
+      return setHint(res.error, true, "alert");
+    }
+    if (res.data.zip) return openZip(url, res.data.zip);
+    closePicker();
+    $("url").value = "";
+    state.tab = "downloads";
+    state.folder = null;
+    flash(res.data.id);
+  };
+  cancel.onclick = closePicker;
+  const actions = el("div", "pick-actions");
+  actions.append(again, cancel);
+  p.replaceChildren(head, dupeBox(dupe.dupes), actions);
+  p.hidden = false;
+  again.focus();
 }
 
 function renderPicker() {
@@ -1736,6 +1787,8 @@ function renderPicker() {
     return;
   }
   if (state.picker.zip) return renderZip(p);
+  if (state.picker.dupe) return renderDupe(p);
+  if (state.picker.grab) return renderGrab(p);
   if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
   const head = el("div", "pick-head");
@@ -1756,6 +1809,7 @@ function renderPicker() {
     ["Audio only", info.options.filter((o) => o.kind !== "video")],
   ];
   const parts = [head];
+  if (info.dupes?.length) parts.push(dupeBox(info.dupes));
   if (state.picker.trim) parts.push(clipRow());
   if (info.subtitles?.length) parts.push(subsControl(info.subtitles, state.picker.subs));
   for (const [name, opts] of groups) {
@@ -1964,7 +2018,7 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
   const unit = s.limitUnit === "KB" ? "KB" : "MB";
   const speedIn = f.elements.speedLimit;
   const unitSel = f.elements.limitUnit;
@@ -2427,7 +2481,7 @@ function wire() {
     showExtensionStep("settings");
   };
   const form = $("settingsForm");
-  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
   const saveRate = () => {
@@ -2512,6 +2566,7 @@ function wire() {
     $("url").value = url;
     openPlaylist(url);
   });
+  downy.onGrab((listing) => openGrab(listing));
   downy.onFocus((id) => {
     state.folder = null;
     render();

@@ -7,7 +7,7 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, quality, pickOption, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, singleVideoId, quality, pickOption, TTL: INFO_TTL } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
 const { Limiter, tightest } = require("./limiter");
 const { LIMITS } = require("./settings");
@@ -15,6 +15,7 @@ const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
 const subtitles = require("./subtitles");
+const { eachLimited } = require("./grab");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
@@ -89,6 +90,22 @@ function nameFromUrl(url) {
     return "";
   }
 }
+
+// What two links to the same download share: the id of a YouTube video, so youtu.be and watch?v= links match,
+// or else the link without its #part and without a slash at the end.
+function linkKey(url) {
+  const id = singleVideoId(url);
+  if (id) return `youtube:${id}`;
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.href.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
+const jobKey = (j) => (j.source === "youtube" && j.videoId ? `youtube:${j.videoId}` : linkKey(j.url));
 
 function uniquePath(file) {
   if (!fs.existsSync(file)) return file;
@@ -318,6 +335,42 @@ class Manager extends EventEmitter {
     return counts;
   }
 
+  // Downloads that already have, or are getting, the same thing: the same link or YouTube video, or for a
+  // file the same name and size, which catches signed links that differ on every click. A finished
+  // download counts only while its file is still on disk. Failed and cancelled downloads don't count.
+  // Newest first, at most `max`.
+  duplicates({ url = "", filename = "", size = 0 } = {}, max = 5) {
+    const key = linkKey(url);
+    const name = String(filename).toLowerCase();
+    const found = [];
+    for (const j of this.jobs.values()) {
+      if (j.status === "error" || j.status === "cancelled") continue;
+      const sameFile = j.kind === "file" && name && size > 0 && j.expected === size && String(j.filename || "").toLowerCase() === name;
+      if (!(key && jobKey(j) === key) && !sameFile) continue;
+      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+      found.push(j);
+    }
+    return found
+      .sort((a, b) => (b.finished || b.created) - (a.finished || a.created))
+      .slice(0, max)
+      .map((j) => {
+        const d = this.public(j);
+        return { id: d.id, title: d.title, label: d.label, kind: d.kind, status: d.status, progress: d.progress, filename: d.filename, finished: d.finished, created: d.created, clip: d.clip };
+      });
+  }
+
+  // The YouTube videos Downy has, or is getting, out of `ids`, for the playlist picker.
+  haveVideos(ids) {
+    const want = new Set(ids);
+    const have = new Set();
+    for (const j of this.jobs.values()) {
+      if (j.source !== "youtube" || !want.has(j.videoId) || j.status === "error" || j.status === "cancelled") continue;
+      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+      have.add(j.videoId);
+    }
+    return [...have];
+  }
+
   // ----------------------------------------------------------------- control
 
   // A download is built as a draft first, so the confirm window can show its
@@ -481,6 +534,27 @@ class Manager extends EventEmitter {
       cookies: cookies || "", // commit() moves this into this.cookies
     };
     return job;
+  }
+
+  // Files picked in the link grabber: [{ url, name }]. Each link is checked, 6 at a time, then the ones that
+  // work are added as one batch that runs as many at once as maxActive allows. Links that fail the check
+  // are left out and listed with the reason. cookies maps a link's origin to the browser's Cookie header.
+  async addLinks(links, { referrer = "", userAgent = "", cookies = {}, schedule = false } = {}) {
+    const cookieFor = (url) => {
+      try {
+        return String(cookies[new URL(url).origin] || "");
+      } catch {
+        return "";
+      }
+    };
+    const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
+    const drafts = checked.filter((r) => r.ok).map((r) => r.value);
+    const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
+    if (!drafts.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    }
+    const { batch } = this.commitBatch(drafts, { schedule }, "all");
+    return { batch, added: drafts.length, failed };
   }
 
   pause(id) {
@@ -1337,4 +1411,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, FINISHED, ACTIVE };
+module.exports = { Manager, FINISHED, ACTIVE, linkKey };

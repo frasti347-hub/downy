@@ -65,6 +65,9 @@ async function start(t, overrides = {}) {
       list: () => [{ id: "a" }],
       add: async (url, option) => (calls.push(["manager.add", url, option]), { id: "new" }),
       addFile: async (spec) => (calls.push(["manager.addFile", spec]), { id: "file" }),
+      draftFile: async (spec) => (calls.push(["manager.draftFile", spec]), { filename: "a.zip", expected: 10 }),
+      commit: (draft) => (calls.push(["manager.commit", draft]), { id: "committed" }),
+      duplicates: (spec) => (calls.push(["manager.duplicates", spec]), (overrides.have || []).some((u) => u === spec.url) ? [{ id: "old" }] : []),
       pause: record("manager.pause"),
       resume: record("manager.resume"),
       cancel: record("manager.cancel"),
@@ -73,10 +76,10 @@ async function start(t, overrides = {}) {
     },
     prompts: {
       openVideo: async (url, option) => (calls.push(["prompts.openVideo", url, option]), { id: "p1" }),
-      openFile: async (spec) => (calls.push(["prompts.openFile", spec]), { id: "p2" }),
+      openFile: async (spec, draft) => (calls.push(["prompts.openFile", spec, draft]), { id: "p2" }),
       status: (id) => ({ id, state: "open" }),
     },
-    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist") },
+    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist"), grab: record("grab") },
   };
   const running = await startServer(deps);
   t.after(() => new Promise((resolve) => {
@@ -183,6 +186,24 @@ test("a download starts at once, or opens the confirm window when asked to", asy
   assert.deepEqual((await ext("/api/prompt", { method: "POST", body: { id: "p2" } })).json, { id: "p2", state: "open" });
 });
 
+test("with confirm off, a link Downy already has opens the confirm window and a new one starts", async (t) => {
+  const have = ["https://youtu.be/old", "https://x.com/old.zip"];
+  const { ext, calls } = await start(t, { settings: { warnDuplicates: true }, have });
+  let res = await ext("/api/download", { method: "POST", body: { url: "https://youtu.be/old", option: "v360" } });
+  assert.deepEqual(res.json, { prompt: "p1" });
+  res = await ext("/api/download", { method: "POST", body: { url: "https://youtu.be/new", option: "v360" } });
+  assert.deepEqual(res.json, { id: "new" });
+
+  res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/old.zip" } });
+  assert.deepEqual(res.json, { prompt: "p2" });
+  // The window gets the link Downy already checked, so the server is not asked twice.
+  assert.deepEqual(calls.find((c) => c[0] === "prompts.openFile")[2], { filename: "a.zip", expected: 10 });
+  assert.deepEqual(calls.findLast((c) => c[0] === "manager.duplicates")[1], { url: "https://x.com/old.zip", filename: "a.zip", size: 10 });
+  res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/new.zip" } });
+  assert.deepEqual(res.json, { id: "committed" });
+  assert.equal(calls.filter((c) => c[0] === "manager.addFile").length, 0);
+});
+
 test("a playlist or channel link opens the playlist picker in the app", async (t) => {
   const { ext, calls } = await start(t);
   const open = (url) => ext("/api/playlist", { method: "POST", body: { url } });
@@ -205,6 +226,35 @@ test("a playlist or channel link opens the playlist picker in the app", async (t
   const wrong = await ext("/api/playlist", { method: "POST", token: "wrong", body: { url: "https://www.youtube.com/playlist?list=PLabc" } });
   assert.equal(wrong.status, 401);
   assert.equal(calls.slice(before).filter((c) => c[0] === "playlist").length, 0);
+});
+
+test("the link grabber opens the app's picker with the links to files and the cookies for them", async (t) => {
+  const { ext, calls } = await start(t);
+  const res = await ext("/api/grab", {
+    method: "POST",
+    body: {
+      page: { url: "https://files.example/list", title: "Drivers" },
+      links: [{ url: "https://files.example/a.zip", text: "A" }, { url: "https://files.example/about.html" }],
+      cookies: { "https://files.example": "sid=1", "https://bad.example": 42 },
+      userAgent: "UA",
+    },
+  });
+  assert.deepEqual(res.json, { ok: true, count: 1 });
+  const [, g] = calls.find((c) => c[0] === "grab");
+  assert.equal(g.listing.title, "Drivers");
+  assert.deepEqual(g.listing.entries.map((e) => e.name), ["a.zip"]);
+  assert.deepEqual(g.cookies, { "https://files.example": "sid=1" });
+  assert.equal(g.userAgent, "UA");
+
+  for (const [body, error] of [
+    [{ page: { url: "https://files.example/" }, links: [{ url: "https://files.example/about.html" }] }, /no links to files/],
+    [{ page: { url: "chrome://extensions" }, links: [] }, /http and https pages/],
+  ]) {
+    const bad = await ext("/api/grab", { method: "POST", body });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, error);
+  }
+  assert.equal(calls.filter((c) => c[0] === "grab").length, 1);
 });
 
 test("control calls reach the manager with a string id", async (t) => {

@@ -57,6 +57,12 @@ h1, p { margin: 0; }
 .title { font-size: 17px; font-weight: 600; line-height: 1.3; padding: 0 2px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sub { display: flex; gap: 10px; align-items: baseline; min-width: 0; color: var(--muted); font-size: 12.5px; padding: 0 2px; margin-top: -10px; }
 .sub > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A download Downy already has. Amber like a paused download in the main window. */
+.dup { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: -4px; padding: 7px 10px; border-radius: 10px; color: #e8c27c; background: #e8c27c12; border: 1px solid #e8c27c2e; font-size: 12.5px; }
+.dup-text { flex: 1; min-width: 0; }
+.dup .ic { width: 15px; height: 15px; }
+.dup .link { color: #f3d9a6; }
+.nm .have { color: #e8c27c; font-weight: 500; }
 .link { flex: none; border: 0; background: none; padding: 0; color: var(--accent-hi); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .link:hover { color: var(--accent-ink); }
 .x { width: 32px; height: 32px; border-radius: 9px; border: 0; display: grid; place-items: center; background: #ffffff0d; color: var(--text); flex: none; }
