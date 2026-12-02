@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld("downy", {
   promptBatch: call("prompt:batch"),
   promptRemove: call("prompt:remove"),
   promptClip: call("prompt:clip"),
+  promptReveal: call("prompt:reveal"),
   onPrompt: on("prompt:update"),
   onExtension: on("extension"),
   onDownloads: on("downloads"),

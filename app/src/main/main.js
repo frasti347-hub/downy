@@ -234,6 +234,8 @@ if (!app.requestSingleInstanceLock()) {
     cache.prune(manager.infoFiles());
     prompts = new Prompts({
       manager, cache, settings, icon: icon("icon.png"),
+      // A finished file shows in its folder, a download still in the list shows in the window.
+      reveal: (id) => (manager.get(id)?.status === "done" ? reveal(id) : show(id)),
       onStart: (d) => {
         if (settings.get().showOnStart) show(d.id);
       },

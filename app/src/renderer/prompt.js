@@ -163,9 +163,20 @@ function renderSingle() {
     }));
   }
   applySingle();
+  paintDup(e);
   if (e.kind === "video") renderSubs(e);
   $("choose").hidden = !e.zip;
   showPicked();
+}
+
+// Says so when Downy already has this link, video or file, with a button to it. The download still works.
+function paintDup(e) {
+  const note = dupeNote(e.dupes);
+  $("dup").hidden = !note;
+  if (!note) return;
+  $("dupText").textContent = note;
+  $("dupShow").textContent = dupeAction(e.dupes);
+  $("dupShow").onclick = () => downy.promptReveal(e.dupes[0].id);
 }
 
 // Left and right arrows move along the format tiles, like a radio group.
@@ -338,6 +349,10 @@ function renderRows(entries) {
     const nm = el("span", "nm");
     const where = el("span");
     if (e.id === newest) where.append(el("span", "just", "Just added"), ", ");
+    if (e.dupes?.length) {
+      where.append(el("span", "have", "Already downloaded"), ", ");
+      where.title = dupeNote(e.dupes);
+    }
     where.append(e.site);
     nm.append(el("b", "", e.kind === "file" ? middle(e.title) : e.title), where);
     nm.title = e.title;

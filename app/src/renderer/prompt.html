@@ -22,6 +22,7 @@
     </div>
     <h1 class="title" id="title"></h1>
     <p class="sub"><span id="sub"></span><button type="button" class="link" id="rename" aria-expanded="false" aria-controls="nameRow">Rename</button><button type="button" class="link" id="trim" aria-expanded="false" aria-controls="clipRow" hidden>Trim</button><button type="button" class="link" id="choose" aria-expanded="false" aria-controls="zipBox" hidden>Choose files</button></p>
+    <p class="dup" id="dup" role="status" hidden><span data-icon="info"></span><span class="dup-text" id="dupText"></span><button type="button" class="link" id="dupShow"></button></p>
     <label class="name-row" for="name" id="nameRow" hidden>
       <span class="sr-only">File name</span>
       <span class="box name">
@@ -74,6 +75,7 @@
 <script src="icons.js"></script>
 <script src="times.js"></script>
 <script src="names.js"></script>
+<script src="dupes.js"></script>
 <script src="filetree.js"></script>
 <script src="trimmer.js"></script>
 <script src="prompt.js"></script>

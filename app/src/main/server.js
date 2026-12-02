@@ -144,7 +144,9 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
           const url = String(data.url || "");
           if (!isHttpUrl(url)) throw new Error("Downy can only read http and https pages");
           // With "Ask before each download" on, the answer is a request id the extension follows with /api/prompt.
-          if (settings.get().confirm) return send(req, res, 200, { prompt: (await prompts.openVideo(url, String(data.option || ""))).id });
+          // A video Downy already has asks too, so the window can say so.
+          const asks = settings.get().confirm || (settings.get().warnDuplicates && manager.duplicates({ url }).length > 0);
+          if (asks) return send(req, res, 200, { prompt: (await prompts.openVideo(url, String(data.option || ""))).id });
           const d = await manager.add(url, String(data.option || ""));
           if (settings.get().showOnStart) actions.show(d.id);
           return send(req, res, 200, d);
@@ -155,7 +157,15 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
             cookies: String(data.cookies || ""), userAgent: String(data.userAgent || ""), mime: String(data.mime || ""),
           };
           if (settings.get().confirm) return send(req, res, 200, { prompt: (await prompts.openFile(spec)).id });
-          const d = await manager.addFile(spec);
+          let d;
+          if (settings.get().warnDuplicates) {
+            // The name and size come from checking the link, so the check runs first.
+            const draft = await manager.draftFile(spec);
+            if (manager.duplicates({ url: spec.url, filename: draft.filename, size: draft.expected }).length) {
+              return send(req, res, 200, { prompt: (await prompts.openFile(spec, draft)).id });
+            }
+            d = manager.commit(draft);
+          } else d = await manager.addFile(spec);
           if (settings.get().showOnStart) actions.show(d.id);
           return send(req, res, 200, d);
         }

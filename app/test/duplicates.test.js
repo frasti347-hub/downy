@@ -61,3 +61,20 @@ test("duplicates finds every format of a YouTube video, newest first, and haveVi
   assert.deepEqual(found.map((d) => d.label), ["MP3", "1080p"]);
   assert.deepEqual(m.haveVideos(["abc123", "zzz999", "nope"]), ["abc123"]);
 });
+
+test("dupeNote says what Downy already has and when", () => {
+  globalThis.window = {};
+  require("../src/renderer/dupes.js");
+  const { dupeNote, dupeAction } = globalThis.window;
+  const now = new Date(2026, 11, 2, 15, 0).getTime();
+  assert.equal(dupeNote([], now), "");
+  const saved = [
+    { kind: "video", label: "1080p", status: "done", finished: now - 86400000 },
+    { kind: "mp3", label: "MP3", status: "done", finished: now - 3 * 86400000 },
+  ];
+  assert.equal(dupeNote(saved, now), "You already have this as 1080p and MP3, saved yesterday");
+  assert.match(dupeNote([{ kind: "file", status: "done", finished: new Date(2026, 10, 20).getTime() }], now), /^You already have this, saved on .*20/);
+  assert.equal(dupeNote([{ kind: "file", status: "downloading", progress: 0.456 }, ...saved], now), "This is already in your downloads, 46% done");
+  assert.equal(dupeAction(saved), "Show file");
+  assert.equal(dupeAction([{ status: "paused" }]), "Show download");
+});

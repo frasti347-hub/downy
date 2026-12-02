@@ -65,6 +65,9 @@ async function start(t, overrides = {}) {
       list: () => [{ id: "a" }],
       add: async (url, option) => (calls.push(["manager.add", url, option]), { id: "new" }),
       addFile: async (spec) => (calls.push(["manager.addFile", spec]), { id: "file" }),
+      draftFile: async (spec) => (calls.push(["manager.draftFile", spec]), { filename: "a.zip", expected: 10 }),
+      commit: (draft) => (calls.push(["manager.commit", draft]), { id: "committed" }),
+      duplicates: (spec) => (calls.push(["manager.duplicates", spec]), (overrides.have || []).some((u) => u === spec.url) ? [{ id: "old" }] : []),
       pause: record("manager.pause"),
       resume: record("manager.resume"),
       cancel: record("manager.cancel"),
@@ -73,7 +76,7 @@ async function start(t, overrides = {}) {
     },
     prompts: {
       openVideo: async (url, option) => (calls.push(["prompts.openVideo", url, option]), { id: "p1" }),
-      openFile: async (spec) => (calls.push(["prompts.openFile", spec]), { id: "p2" }),
+      openFile: async (spec, draft) => (calls.push(["prompts.openFile", spec, draft]), { id: "p2" }),
       status: (id) => ({ id, state: "open" }),
     },
     actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist") },
@@ -181,6 +184,24 @@ test("a download starts at once, or opens the confirm window when asked to", asy
   res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/a.zip", filename: { toString: null } } });
   assert.equal(res.status, 400);
   assert.deepEqual((await ext("/api/prompt", { method: "POST", body: { id: "p2" } })).json, { id: "p2", state: "open" });
+});
+
+test("with confirm off, a link Downy already has opens the confirm window and a new one starts", async (t) => {
+  const have = ["https://youtu.be/old", "https://x.com/old.zip"];
+  const { ext, calls } = await start(t, { settings: { warnDuplicates: true }, have });
+  let res = await ext("/api/download", { method: "POST", body: { url: "https://youtu.be/old", option: "v360" } });
+  assert.deepEqual(res.json, { prompt: "p1" });
+  res = await ext("/api/download", { method: "POST", body: { url: "https://youtu.be/new", option: "v360" } });
+  assert.deepEqual(res.json, { id: "new" });
+
+  res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/old.zip" } });
+  assert.deepEqual(res.json, { prompt: "p2" });
+  // The window gets the link Downy already checked, so the server is not asked twice.
+  assert.deepEqual(calls.find((c) => c[0] === "prompts.openFile")[2], { filename: "a.zip", expected: 10 });
+  assert.deepEqual(calls.findLast((c) => c[0] === "manager.duplicates")[1], { url: "https://x.com/old.zip", filename: "a.zip", size: 10 });
+  res = await ext("/api/file", { method: "POST", body: { url: "https://x.com/new.zip" } });
+  assert.deepEqual(res.json, { id: "committed" });
+  assert.equal(calls.filter((c) => c[0] === "manager.addFile").length, 0);
 });
 
 test("a playlist or channel link opens the playlist picker in the app", async (t) => {
