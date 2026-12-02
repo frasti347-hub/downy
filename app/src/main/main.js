@@ -399,6 +399,7 @@ if (!app.requestSingleInstanceLock()) {
     const { info } = await cache.get(url);
     const tracks = subtitles.tracks(info);
     return {
+      dupes: dupesOf({ url }),
       title: info.title, thumbnail: info.thumbnail, duration: info.duration, channel: info.channel || info.uploader,
       options: publicOptions(buildOptions(info)), storyboard: storyboard(info), list,
       subtitles: subtitles.publicTracks(tracks),
@@ -409,7 +410,10 @@ if (!app.requestSingleInstanceLock()) {
   handle("playlist", async (url) => {
     const list = playlistUrl(url);
     if (!list) throw new Error("That is not a YouTube playlist or channel");
-    return { ...(await cache.listing(list, { fresh: true })), qualities: publicQualities() };
+    const listing = await cache.listing(list, { fresh: true });
+    // Videos Downy already has start unticked.
+    const have = settings.get().warnDuplicates === false ? [] : manager.haveVideos(listing.entries.map((e) => e.id));
+    return { ...listing, qualities: publicQualities(), have };
   });
   handle("playlist:download", async (url, ids, qualityId) => {
     const list = playlistUrl(url);
@@ -438,15 +442,23 @@ if (!app.requestSingleInstanceLock()) {
     }
     return checked;
   }
-  const zipOffer = ({ draft, zip }) => ({ title: draft.filename, size: draft.expected, files: zipView(zip) });
+  // Downloads Downy already has of a link, unless the warning is turned off in Settings.
+  const dupesOf = (spec) => (settings.get().warnDuplicates === false ? [] : manager.duplicates(spec));
+  const fileDupes = ({ url, draft }) => dupesOf({ url, filename: draft.filename, size: draft.expected });
+  const zipOffer = (c) => ({ title: c.draft.filename, size: c.draft.expected, files: zipView(c.zip), dupes: fileDupes(c) });
   handle("file:check", async (url) => {
     const c = await checkLink(url);
     return c.zip ? zipOffer(c) : null;
   });
   // files: undefined asks for the file list of a ZIP, null takes the whole file, or entry indices.
-  handle("add-file", async (url, files, schedule) => {
+  // A link Downy already has comes back as { dupe } unless `again` says to download it anyway.
+  handle("add-file", async (url, files, schedule, again) => {
     const c = await checkLink(url);
     if (c.zip && files === undefined) return { zip: zipOffer(c) };
+    if (!again && files === undefined) {
+      const dupes = fileDupes(c);
+      if (dupes.length) return { dupe: { title: c.draft.filename, size: c.draft.expected, ext: c.draft.ext, dupes } };
+    }
     checked = null;
     return manager.commit(c.zip ? chooseEntries(c.draft, c.zip, files) : c.draft, { schedule: !!schedule });
   });

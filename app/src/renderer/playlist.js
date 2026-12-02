@@ -18,7 +18,9 @@
     if (!res.ok) return setHint(res.error, true, "alert");
     const { qualities, ...listing } = res.data;
     if (!listing.entries.length) return setHint("This playlist has no videos Downy can download", true, "alert");
-    state.picker = { url: listUrl, playlist: listing, qualities, picked: new Set(listing.entries.map((e) => e.id)), quality: "v1080" };
+    // Videos Downy already has start unticked and say so on their row.
+    const have = new Set(listing.have || []);
+    state.picker = { url: listUrl, playlist: listing, qualities, have, picked: new Set(listing.entries.map((e) => e.id).filter((id) => !have.has(id))), quality: "v1080" };
     renderPicker();
     defaultHint();
   };
@@ -90,6 +92,11 @@
       thumb.src = e.thumbnail;
       const title = el("span", "pl-title", e.title);
       title.title = e.title;
+      if (pk.have.has(e.id)) {
+        title.prepend(el("span", "pl-have", "Have it"));
+        title.title = `${e.title}
+Downy already has this video`;
+      }
       row.append(box, thumb, title, el("span", "pl-dur", e.duration ? formatTime(e.duration) : ""));
       rows.append(row);
     }
@@ -105,7 +112,7 @@
     // A tick or a click only changes the count and the button, never the list.
     const paintCount = () => {
       const n = pk.picked.size;
-      count.textContent = `${n} of ${ids.length} picked`;
+      count.textContent = `${n} of ${ids.length} picked` + (pk.have.size ? `, ${pk.have.size} you already have` : "");
       go.textContent = n ? `Download ${videos(n)}` : "Pick videos to download";
       go.disabled = !n;
     };
