@@ -1788,6 +1788,7 @@ function renderPicker() {
   }
   if (state.picker.zip) return renderZip(p);
   if (state.picker.dupe) return renderDupe(p);
+  if (state.picker.grab) return renderGrab(p);
   if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
   const head = el("div", "pick-head");
@@ -2565,6 +2566,7 @@ function wire() {
     $("url").value = url;
     openPlaylist(url);
   });
+  downy.onGrab((listing) => openGrab(listing));
   downy.onFocus((id) => {
     state.folder = null;
     render();

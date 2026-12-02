@@ -166,6 +166,19 @@ if (!app.requestSingleInstanceLock()) {
     else send();
   }
 
+  // The last page from the link grabber: { listing, cookies, userAgent }. Cookies stay in memory only.
+  let grabbed = null;
+
+  // Opens the link grabber's picker. Links Downy already has start unticked.
+  function showGrab(g) {
+    grabbed = g;
+    const have = g.listing.entries.filter((e) => dupesOf({ url: e.url }).length).map((e) => e.id);
+    show();
+    const send = () => win?.webContents.send("grab", { ...g.listing, have });
+    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+    else send();
+  }
+
   function reveal(id, select = true) {
     const j = id && manager.get(id);
     if (select && j?.filepath && fs.existsSync(j.filepath)) shell.showItemInFolder(j.filepath);
@@ -302,7 +315,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     try {
-      await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen, playlist: showPlaylist } });
+      await startServer({ manager, cache, settings, tools, prompts, token: extension.token, extensionVersion: extension.version, actions: { show, reveal, extensionSeen, playlist: showPlaylist, grab: showGrab } });
     } catch (e) {
       dialog.showErrorBox("Downy could not start its helper",
         `Port ${PORT} is in use. If the old Python helper is running, close it (end pythonw.exe in Task Manager) and start Downy again.\n\n${e.message}`);
@@ -461,6 +474,17 @@ if (!app.requestSingleInstanceLock()) {
     }
     checked = null;
     return manager.commit(c.zip ? chooseEntries(c.draft, c.zip, files) : c.draft, { schedule: !!schedule });
+  });
+  // The files picked in the link grabber's picker, by their ids in the listing.
+  handle("grab:download", async (id, ids, schedule) => {
+    if (!grabbed || grabbed.listing.id !== id) throw new Error("This list of links is gone. Grab the page again.");
+    if (!Array.isArray(ids) || !ids.length) throw new Error("Pick at least one file");
+    const want = new Set(ids.map(String));
+    const links = grabbed.listing.entries.filter((e) => want.has(e.id));
+    const { listing, cookies, userAgent } = grabbed;
+    const result = await manager.addLinks(links, { referrer: listing.page, userAgent, cookies, schedule: !!schedule });
+    if (grabbed?.listing.id === id) grabbed = null; // drops the cookies once they are with the downloads
+    return result;
   });
   handle("pause", (id) => manager.pause(id));
   handle("resume", (id) => manager.resume(id));

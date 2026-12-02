@@ -3,6 +3,7 @@ const http = require("http");
 const crypto = require("crypto");
 const { isHttpUrl, playlistUrl, buildOptions, publicOptions } = require("./formats");
 const { testVar } = require("./dev");
+const { parseGrab } = require("./grab");
 
 const HOST = "127.0.0.1";
 const PORT = Number(testVar("DOWNY_PORT") || 9614);
@@ -175,6 +176,20 @@ function startServer({ manager, cache, settings, tools, prompts, actions, token,
           if (!list) throw new Error("That is not a YouTube playlist or channel");
           actions.playlist(list);
           break;
+        }
+        // The link grabber: every link on a page. Downy keeps the ones to files and opens its picker.
+        // cookies maps each origin the links point at to the browser's Cookie header for it.
+        case "/api/grab": {
+          const page = { url: String(data.page?.url || ""), title: String(data.page?.title || "") };
+          if (!isHttpUrl(page.url)) throw new Error("Downy can only grab links from http and https pages");
+          const listing = parseGrab(page, data.links);
+          if (!listing.entries.length) throw new Error("This page has no links to files");
+          const cookies = {};
+          for (const [origin, header] of Object.entries(data.cookies && typeof data.cookies === "object" ? data.cookies : {})) {
+            if (typeof header === "string") cookies[origin] = header;
+          }
+          actions.grab({ listing, cookies, userAgent: String(data.userAgent || "") });
+          return send(req, res, 200, { ok: true, count: listing.entries.length });
         }
         case "/api/prompt": return send(req, res, 200, prompts.status(id));
         case "/api/pause": manager.pause(id); break;

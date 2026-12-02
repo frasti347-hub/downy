@@ -79,7 +79,7 @@ async function start(t, overrides = {}) {
       openFile: async (spec, draft) => (calls.push(["prompts.openFile", spec, draft]), { id: "p2" }),
       status: (id) => ({ id, state: "open" }),
     },
-    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist") },
+    actions: { show: record("show"), reveal: record("reveal"), extensionSeen: record("extensionSeen"), playlist: record("playlist"), grab: record("grab") },
   };
   const running = await startServer(deps);
   t.after(() => new Promise((resolve) => {
@@ -226,6 +226,35 @@ test("a playlist or channel link opens the playlist picker in the app", async (t
   const wrong = await ext("/api/playlist", { method: "POST", token: "wrong", body: { url: "https://www.youtube.com/playlist?list=PLabc" } });
   assert.equal(wrong.status, 401);
   assert.equal(calls.slice(before).filter((c) => c[0] === "playlist").length, 0);
+});
+
+test("the link grabber opens the app's picker with the links to files and the cookies for them", async (t) => {
+  const { ext, calls } = await start(t);
+  const res = await ext("/api/grab", {
+    method: "POST",
+    body: {
+      page: { url: "https://files.example/list", title: "Drivers" },
+      links: [{ url: "https://files.example/a.zip", text: "A" }, { url: "https://files.example/about.html" }],
+      cookies: { "https://files.example": "sid=1", "https://bad.example": 42 },
+      userAgent: "UA",
+    },
+  });
+  assert.deepEqual(res.json, { ok: true, count: 1 });
+  const [, g] = calls.find((c) => c[0] === "grab");
+  assert.equal(g.listing.title, "Drivers");
+  assert.deepEqual(g.listing.entries.map((e) => e.name), ["a.zip"]);
+  assert.deepEqual(g.cookies, { "https://files.example": "sid=1" });
+  assert.equal(g.userAgent, "UA");
+
+  for (const [body, error] of [
+    [{ page: { url: "https://files.example/" }, links: [{ url: "https://files.example/about.html" }] }, /no links to files/],
+    [{ page: { url: "chrome://extensions" }, links: [] }, /http and https pages/],
+  ]) {
+    const bad = await ext("/api/grab", { method: "POST", body });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, error);
+  }
+  assert.equal(calls.filter((c) => c[0] === "grab").length, 1);
 });
 
 test("control calls reach the manager with a string id", async (t) => {

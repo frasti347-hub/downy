@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld("downy", {
   playlist: call("playlist"),
   downloadPlaylist: call("playlist:download"),
   onPlaylist: on("playlist"),
+  downloadLinks: call("grab:download"),
+  onGrab: on("grab"),
   download: call("download"),
   checkClip: call("clip:check"),
   addFile: call("add-file"),
