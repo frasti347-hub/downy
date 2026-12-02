@@ -15,6 +15,7 @@ const { detectRoutes } = require("./routes");
 const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
 const zip = require("./zip");
 const subtitles = require("./subtitles");
+const { eachLimited } = require("./grab");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
@@ -533,6 +534,27 @@ class Manager extends EventEmitter {
       cookies: cookies || "", // commit() moves this into this.cookies
     };
     return job;
+  }
+
+  // Files picked in the link grabber: [{ url, name }]. Each link is checked, 6 at a time, then the ones that
+  // work are added as one batch that runs as many at once as maxActive allows. Links that fail the check
+  // are left out and listed with the reason. cookies maps a link's origin to the browser's Cookie header.
+  async addLinks(links, { referrer = "", userAgent = "", cookies = {}, schedule = false } = {}) {
+    const cookieFor = (url) => {
+      try {
+        return String(cookies[new URL(url).origin] || "");
+      } catch {
+        return "";
+      }
+    };
+    const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
+    const drafts = checked.filter((r) => r.ok).map((r) => r.value);
+    const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
+    if (!drafts.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    }
+    const { batch } = this.commitBatch(drafts, { schedule }, "all");
+    return { batch, added: drafts.length, failed };
   }
 
   pause(id) {
