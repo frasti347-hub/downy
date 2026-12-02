@@ -66,7 +66,20 @@ function listable(url) {
   }
 }
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-  if (!tab?.url || !listable(tab.url)) return;
+  if (!/^https?:/i.test(tab?.url || "")) return;
+  // Every web page can have links to files. Downy opens a list of them to pick from.
+  const g = $("grab");
+  g.hidden = false;
+  g.onclick = async () => {
+    g.disabled = true;
+    g.textContent = "Reading the page";
+    const res = await send({ type: "grab", tabId: tab.id });
+    if (res?.ok) return window.close();
+    g.disabled = false;
+    g.textContent = "Grab links to files on this page";
+    $("list").replaceChildren(el("li", "note bad", res?.error || "Downy is not running. Open the Downy app."));
+  };
+  if (!listable(tab.url)) return;
   const b = $("playlist");
   b.hidden = false;
   b.onclick = async () => {

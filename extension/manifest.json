@@ -6,7 +6,7 @@
   "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "action": { "default_popup": "popup.html", "default_title": "Downy" },
   "background": { "service_worker": "background.js" },
-  "permissions": ["downloads", "cookies", "storage"],
+  "permissions": ["downloads", "cookies", "storage", "scripting"],
   "host_permissions": ["http://127.0.0.1:9614/*", "<all_urls>"],
   "content_scripts": [
     {
