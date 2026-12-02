@@ -60,7 +60,7 @@ Last driven against the real app (2026-11-24, Downy 3.1.0, commit 686f88b):
 - `pl-list`, `pl-pick`, `pl-quality`, `pl-batch`, `pl-whole`, `pl-api`: driven against YouTube on 2026-11-30 on branch feat/playlists (commit b2d4d82). The extension popup button and overlay menu item were not clicked in Chrome.
 - `sched-composer`, `sched-confirm`, `sched-start`, `sched-stop`, `sched-restart`, `sched-countdown`, `sched-power`: driven on 2026-11-30 at commit b8d5265. Shut down was not driven, since its fake differs from Sleep only in the word it logs.
 - `dupe-composer`, `dupe-confirm`, `dupe-direct`, `dupe-setting`: driven on 2026-12-02 on branch feat/duplicates-and-grabber. `dupe-playlist` and the note in the video picker need YouTube and were not driven.
-- `grab-api`, `grab-picker`, `grab-filter`, `grab-batch`: driven on 2026-12-02 on branch feat/duplicates-and-grabber. `grab-popup` was not clicked in Chrome.
+- `grab-api`, `grab-picker`, `grab-filter`, `grab-batch`: driven on 2026-12-02 on branch feat/duplicates-and-grabber. `grab-popup` was driven the same day in Playwright's Chromium: the extension copy from the run's data folder, pointed at the run's API port, opened with `chrome.action.openPopup()`, and clicked over DevTools, since Playwright does not list action popups as pages. A link inside a cross-origin iframe came through.
 
 ## Not mapped yet
 

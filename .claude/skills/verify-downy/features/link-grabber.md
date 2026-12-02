@@ -8,7 +8,7 @@ The extension popup has Grab links to files on this page on every web page. It c
 - `grab-picker` lists the files with check boxes, Select all and Select none, and the count.
 - `grab-filter` shows one type at a time with the chips. Ticks stay as they are.
 - `grab-batch` downloads the picked files as one batch into `Downloads\`, and names the links that failed.
-- `grab-popup` is the button in the Chrome popup. Not driven: it needs Chrome with the extension loaded.
+- `grab-popup` is the button in the Chrome popup. Branded Chrome ignores `--load-extension`, so drive it in Playwright's Chromium: copy `<run>/data/Chrome extension` (it holds the token), change `BASE` in its `background.js` to the run's API port, load it with `--load-extension`, call `chrome.action.openPopup()` from the service worker, find the `popup.html` target in `/json/list` and click `#grab` with `Input.dispatchMouseEvent`. The popup closes when Downy takes the links.
 
 ## How to get to it (user POV)
 
