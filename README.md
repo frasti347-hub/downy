@@ -54,12 +54,12 @@ All connections across all downloads share one token bucket for the global speed
   - `src/main/prompt.js` and `src/renderer/prompt.html` are the small window that asks before a download starts.
   - `src/main/installer.js` installs missing tools with winget.
   - `src/main/extension.js` copies the bundled extension into Downy's data folder and tracks whether Chrome has loaded it.
+  - `src/main/grab.js` sorts the links the link grabber sends into files by type.
 - `extension/` is the Chrome extension. The installer bundles it.
   - `overlay.js` is the button and the quality menu.
   - `content.js` puts it over the YouTube player, and `video.js` over videos on every other site.
   - `background.js` talks to Downy and hands Chrome downloads over to it.
   - `popup.html` lists recent downloads and has the link grabber button.
-- `app/src/main/grab.js` sorts the links the grabber sends into files by type.
 
 ## Requirements
 
