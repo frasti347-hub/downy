@@ -17,6 +17,7 @@ const { readZip, zipView, chooseEntries } = require("./zip");
 const subtitles = require("./subtitles");
 const { fromApp, lockDown } = require("./guard");
 const { testVar } = require("./dev");
+const { ListDelta } = require("./delta");
 
 const ASSETS = path.join(__dirname, "..", "renderer", "assets");
 
@@ -33,6 +34,7 @@ if (!app.requestSingleInstanceLock()) {
     process.chdir(app.getPath("userData"));
   } catch {}
   let win = null;
+  const listDelta = new ListDelta();
   let countdownWin = null;
   let tray = null;
   let quitting = false;
@@ -68,6 +70,8 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     win.removeMenu();
+    // A new or reloaded page has no rows yet, so the next update sends all of them.
+    win.webContents.on("did-start-loading", () => listDelta.reset());
     win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
     win.once("ready-to-show", () => {
       if (!startHidden || !settings.get().onboarded) win.show(); // the first run always shows the welcome screen
@@ -195,6 +199,7 @@ if (!app.requestSingleInstanceLock()) {
     shell.openPath(dir);
   }
 
+  let trayMenuKey = "";
   function updateTray(list) {
     if (!tray) return;
     const active = list.filter((d) => d.status === "downloading");
@@ -202,11 +207,17 @@ if (!app.requestSingleInstanceLock()) {
     tray.setToolTip(active.length
       ? `Downy: ${active.length} downloading at ${formatSpeed(speed)}`
       : "Downy: no downloads running");
+    // Updates come several times a second while files run. The menu is rebuilt only when what it offers changes.
+    const canPause = list.some((d) => d.status === "downloading" || d.status === "queued");
+    const canResume = list.some((d) => d.status === "paused");
+    const menuKey = [canPause, canResume, updater?.ready ? updater.state.version : ""].join("|");
+    if (menuKey === trayMenuKey) return;
+    trayMenuKey = menuKey;
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "Open Downy", click: () => show() },
       { type: "separator" },
-      { label: "Pause all", enabled: list.some((d) => d.status === "downloading" || d.status === "queued"), click: () => manager.pauseAll() },
-      { label: "Resume all", enabled: list.some((d) => d.status === "paused"), click: () => manager.resumeAll() },
+      { label: "Pause all", enabled: canPause, click: () => manager.pauseAll() },
+      { label: "Resume all", enabled: canResume, click: () => manager.resumeAll() },
       { label: "Open download folder", click: () => openFolder() },
       { type: "separator" },
       ...(updater?.ready ? [{ label: `Restart to update to ${updater.state.version}`, click: restartToUpdate }] : []),
@@ -268,7 +279,8 @@ if (!app.requestSingleInstanceLock()) {
     applyLogin();
 
     manager.on("update", (list) => {
-      win?.webContents.send("downloads", list);
+      if (win) win.webContents.send("downloads", listDelta.next(list));
+      else listDelta.reset();
       updateTray(list);
       scheduler.tick();
       applyLogin();

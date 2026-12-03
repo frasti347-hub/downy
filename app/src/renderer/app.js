@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const { parseQuery, siteOf, findTerms, matchFields } = window;
+const { parseQuery, siteOf, findTerms, applyDelta } = window;
 const state = {
   downloads: [],
   settings: null,
@@ -25,6 +25,7 @@ const state = {
   select: null, // { ids, anchor } while picking files
   schedule: null, // { start, stop, repeat, after, next, running, until, countdown }
   scheduleMode: false, // composer toggle: add next downloads to the schedule
+  byId: new Map(), // the rows of state.downloads by id, which updates from main patch
   shownRows: 0, // rows the Finished list puts on the page before more scroll into view
   listKey: "", // the view, folder and search the list showed last, to start shownRows over on a change
 };
@@ -2583,7 +2584,9 @@ function wire() {
   $("schStop").addEventListener("change", onStop);
   $("schAfter").addEventListener("change", (e) => saveSchedule({ after: e.target.value }));
 
-  downy.onDownloads((list) => {
+  downy.onDownloads((delta) => {
+    const list = applyDelta(state.byId, delta);
+    if (!list) return resync();
     state.downloads = list;
     trackSpeed();
     render();
@@ -2625,10 +2628,21 @@ function wire() {
   });
 }
 
+// An update named a row this window never got, so it reads the whole list again.
+async function resync() {
+  const res = await downy.state();
+  if (!res.ok) return;
+  state.byId = new Map(res.data.downloads.map((d) => [d.id, d]));
+  state.downloads = res.data.downloads;
+  trackSpeed();
+  render();
+}
+
 (async function init() {
   wire();
   const res = await downy.state();
   if (!res.ok) return toast(res.error, true);
+  state.byId = new Map(res.data.downloads.map((d) => [d.id, d]));
   Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install, schedule: res.data.schedule });
   state.steps = toolsMissing() ? 3 : 2;
   $("folderStepCount").textContent = `Step 1 of ${state.steps}`;
