@@ -25,6 +25,8 @@ const state = {
   select: null, // { ids, anchor } while picking files
   schedule: null, // { start, stop, repeat, after, next, running, until, countdown }
   scheduleMode: false, // composer toggle: add next downloads to the schedule
+  shownRows: 0, // rows the Finished list puts on the page before more scroll into view
+  listKey: "", // the view, folder and search the list showed last, to start shownRows over on a change
 };
 
 const LIVE = new Set(["downloading", "merging", "converting"]);
@@ -128,7 +130,12 @@ function renderTabs() {
     if (state.tab === t.id) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
-  placePill(bar, bar.querySelector('.tab[aria-current="page"]'));
+  // Placing the highlight reads the layout, which made every render lay out the whole page twice.
+  // A tab whose width changes moves it through the ResizeObserver in makeTabs, so only a new tab needs it here.
+  if (bar.dataset.current !== state.tab) {
+    bar.dataset.current = state.tab;
+    placePill(bar, bar.querySelector('.tab[aria-current="page"]'));
+  }
 }
 
 function openTab(id, folder = null) {
@@ -215,7 +222,11 @@ function fieldsOf(d) {
 }
 
 const searching = () => state.tab === "done" && state.terms.length > 0;
-const found = (d) => matchFields(fieldsOf(d), state.terms);
+// fieldsOf and parseQuery both give lower case already, so this is matchFields without folding every field again.
+const found = (d) => {
+  const fields = fieldsOf(d);
+  return state.terms.every((t) => fields.some((f) => f.includes(t)));
+};
 
 function setQuery(q) {
   state.query = q;
@@ -247,7 +258,25 @@ function markText(parent, text, terms) {
 
 // ------------------------------------------------------------------- list
 
-const isToday = (ts) => !!ts && new Date(ts).toDateString() === new Date().toDateString();
+// Today's and yesterday's date strings, made once a second instead of once per row.
+let dayKeys = { at: 0, today: "", yesterday: "" };
+function days() {
+  const now = Date.now();
+  if (now - dayKeys.at > 1000) {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    dayKeys = { at: now, today: new Date(now).toDateString(), yesterday: y.toDateString() };
+  }
+  return dayKeys;
+}
+const isToday = (ts) => !!ts && new Date(ts).toDateString() === days().today;
+// Making an Intl formatter costs far more than using one, and the Finished list formats a date on every row.
+const formatters = new Map();
+function formatDate(ts, opts) {
+  const key = JSON.stringify(opts);
+  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat([], opts));
+  return formatters.get(key).format(ts);
+}
 function isTomorrow(ts) {
   const t = new Date();
   t.setDate(t.getDate() + 1);
@@ -264,6 +293,9 @@ const CAP_OVER = 12;
 const CAP_SHOW = 8;
 // The Downloads tab shows this many of today's finished files when nothing runs.
 const TODAY_SHOW = 5;
+// The Finished list shows whole days until about this many rows are on the page, and as many again
+// each time its end scrolls into view. Thousands of rows made every render and every key in search slow.
+const LIST_STEP = 100;
 
 // Opened "Show more" rows stay that way across restarts.
 const prefs = (() => {
@@ -285,10 +317,8 @@ function savePrefs() {
 function dayLabel(ts) {
   const d = new Date(ts);
   if (isToday(ts)) return "Today";
-  const y = new Date();
-  y.setDate(y.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  if (d.toDateString() === days().yesterday) return "Yesterday";
+  return formatDate(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
 
 const batchGroup = (b) => ({ id: `batch-${b.id}`, key: "batch", batch: b, label: b.label, items: b.files });
@@ -344,7 +374,7 @@ function groups(view) {
 
 // ---------------------------------------------------------------- batches
 
-const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (ts) => formatDate(new Date(ts), { hour: "2-digit", minute: "2-digit" });
 
 function scheduleWhen(sch = state.schedule) {
   if (!sch) return "Scheduled";
@@ -585,11 +615,9 @@ const place = (n) => (n === 1 ? "Next in line" : `${n}${suffix(n)} in line`);
 function shortWhen(ts) {
   if (!ts) return "";
   const d = new Date(ts);
-  if (isToday(ts)) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const y = new Date();
-  y.setDate(y.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  if (isToday(ts)) return clock(ts);
+  if (d.toDateString() === days().yesterday) return "Yesterday";
+  return formatDate(d, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
 
 // ---------------------------------------------------------------- status
@@ -924,7 +952,18 @@ function render() {
   const seenRows = new Set();
   const seenSecs = new Set();
   let prevSec = null;
+  const listKey = JSON.stringify([view, state.folder, state.query]);
+  if (state.listKey !== listKey) {
+    state.listKey = listKey;
+    state.shownRows = LIST_STEP;
+  }
+  let budget = view === "done" ? state.shownRows : Infinity;
+  let cut = false;
   for (const g of gs) {
+    if (budget <= 0) {
+      cut = true;
+      break;
+    }
     let s = state.secs.get(g.id);
     if (s && !!s.batch !== !!g.batch) {
       s.el.remove();
@@ -947,6 +986,7 @@ function render() {
     const shown = capped ? items.slice(0, CAP_SHOW) : items;
     // While a row is being dragged, its section keeps the order the user is making.
     placeRows(s.rows, shown, g, est, seenRows, drag && drag.container === s.rows);
+    budget -= shown.length;
     s.rows.dataset.firstHidden = capped ? items[CAP_SHOW].id : "";
     s.rows.setAttribute("aria-label", g.label || g.batch?.label || "Downloads");
     if (long) {
@@ -956,6 +996,11 @@ function render() {
       if (s.rows.lastChild !== s.more) s.rows.append(s.more);
     } else s.more.remove();
   }
+  // Watching again makes the observer report at once, so a tall window keeps adding rows until its end is off screen.
+  const more = $("listMore");
+  more.hidden = !cut;
+  moreRows.unobserve(more);
+  if (cut) moreRows.observe(more);
   for (const [id, s] of state.secs) {
     if (seenSecs.has(id)) continue;
     s.el.remove();
@@ -1000,6 +1045,12 @@ function render() {
     state.refocus = null;
   }
 }
+
+const moreRows = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  state.shownRows += LIST_STEP;
+  render();
+}, { root: $("main"), rootMargin: "0px 0px 800px 0px" });
 
 // Puts the rows for `items` into `box` in order, making or reusing each one.
 function placeRows(box, items, g, est, seen, frozen) {
