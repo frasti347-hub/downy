@@ -34,8 +34,8 @@ const mainRules = {
 };
 
 module.exports = [
-  // Paths below are from the repository root. The video folder has its own config.
-  { basePath: ROOT, ignores: ["**/node_modules/**", "app/dist/**", "video/**"] },
+  // Paths below are from the repository root.
+  { basePath: ROOT, ignores: ["**/node_modules/**", "app/dist/**"] },
   {
     basePath: ROOT,
     files: ["app/src/main/**/*.js"],
