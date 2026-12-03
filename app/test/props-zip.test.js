@@ -9,6 +9,7 @@ const { directoryOf, entryParts, extract } = require("../src/main/zip");
 const { makeZip, tempDir } = require("./helpers");
 
 // The same cleaning the manager gives extract, from cleanName in manager.js.
+// eslint-disable-next-line no-control-regex
 const clean = (s) => String(s || "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
 
 // Parts of entry names that broke extraction before or could: parent folders, drive letters,

@@ -220,7 +220,8 @@ class Manager extends EventEmitter {
     let hadCookies = false;
     for (const j of rows) {
       if (!j || typeof j !== "object" || !j.id) continue;
-      if (j.streams && !Array.isArray(j.streams)) j.streams = [];
+      // A hand-edited or damaged file can hold anything here, and every later step reads each stream.
+      j.streams = Array.isArray(j.streams) ? j.streams.filter((st) => st && typeof st === "object") : [];
       // Older versions saved the browser's cookies here.
       for (const st of j.streams || []) {
         const clean = withoutCookie(st?.headers);
@@ -657,6 +658,9 @@ class Manager extends EventEmitter {
     if (!j || j.status !== "queued" || j.batch || id === beforeId) return;
     const queue = this.queue();
     const slots = queue.map((x) => x.order);
+    // Rows saved before the queue had an order took their created time, which two files can share.
+    // Swapping equal values moves nothing, so the line gets distinct ones first.
+    for (let k = 1; k < slots.length; k++) if (slots[k] <= slots[k - 1]) slots[k] = slots[k - 1] + 1;
     const rest = queue.filter((x) => x !== j);
     const at = beforeId ? rest.findIndex((x) => x.id === beforeId) : -1;
     rest.splice(at < 0 ? rest.length : at, 0, j);
@@ -925,7 +929,7 @@ class Manager extends EventEmitter {
     const bases = [];
     for (const j of this.jobs.values()) {
       for (const st of j.streams || []) {
-        if (!st.path) continue;
+        if (!st?.path) continue;
         used.add(path.resolve(st.path).toLowerCase());
         dirs.add(path.dirname(st.path));
       }
