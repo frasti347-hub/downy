@@ -13,20 +13,11 @@ const WHERE = {
   DOWNY_FAKE_POWER: "source",
 };
 
-// Plain Node, as in the tests, gets the path of the Electron binary here and has no app.
-// CI skips that binary, and then requiring electron throws, which also means no installed build.
-function installed() {
-  try {
-    return !!require("electron").app?.isPackaged;
-  } catch {
-    return false;
-  }
-}
-
 function testVar(name) {
   const where = WHERE[name];
   if (!where) throw new Error(`${name} is not listed in src/main/dev.js`);
-  if (where === "source" && installed()) return undefined;
+  // In plain Node, requiring the Electron package can download the runtime.
+  if (where === "source" && process.versions.electron && require("electron").app?.isPackaged) return undefined;
   return process.env[name] || undefined;
 }
 

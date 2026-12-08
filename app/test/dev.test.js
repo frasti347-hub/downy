@@ -6,10 +6,14 @@ const { testVar } = require("../src/main/dev");
 function inElectron(isPackaged, fn) {
   const electron = require.resolve("electron");
   const saved = require.cache[electron];
+  const version = Object.getOwnPropertyDescriptor(process.versions, "electron");
+  Object.defineProperty(process.versions, "electron", { value: "test", configurable: true });
   require.cache[electron] = { id: electron, filename: electron, loaded: true, exports: { app: { isPackaged } } };
   try {
     return fn();
   } finally {
+    if (version) Object.defineProperty(process.versions, "electron", version);
+    else delete process.versions.electron;
     if (saved) require.cache[electron] = saved;
     else delete require.cache[electron];
   }
