@@ -7,6 +7,8 @@
 <link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css">
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="prompt.css">
+<link rel="stylesheet" href="filetree.css">
+<link rel="stylesheet" href="trimmer.css">
 </head>
 <body>
 <form class="card" id="card" autocomplete="off">
@@ -15,12 +17,14 @@
   <section class="one" id="one">
     <div class="pic" id="pic">
       <img id="thumb" alt="">
+      <canvas class="screen" id="screen" aria-hidden="true"></canvas>
       <span class="pic-tile" id="tile"><span data-icon="file" id="tileIcon"></span><b id="tileText"></b></span>
       <span class="dur" id="dur" hidden></span>
       <button type="button" class="x on-pic" id="close" aria-label="Cancel" title="Cancel" data-icon="x"></button>
     </div>
     <h1 class="title" id="title"></h1>
-    <p class="sub"><span id="sub"></span><button type="button" class="link" id="rename" aria-expanded="false" aria-controls="nameRow">Rename</button></p>
+    <p class="sub"><span id="sub"></span><button type="button" class="link" id="rename" aria-expanded="false" aria-controls="nameRow">Rename</button><button type="button" class="link" id="trim" aria-expanded="false" aria-controls="clipRow" hidden>Trim</button><button type="button" class="link" id="choose" aria-expanded="false" aria-controls="zipBox" hidden>Choose files</button></p>
+    <p class="dup" id="dup" role="status" hidden><span data-icon="info"></span><span class="dup-text" id="dupText"></span><button type="button" class="link" id="dupShow"></button></p>
     <label class="name-row" for="name" id="nameRow" hidden>
       <span class="sr-only">File name</span>
       <span class="box name">
@@ -28,6 +32,12 @@
         <span class="ext" id="ext"></span>
       </span>
     </label>
+    <div class="clip-row" id="clipRow" hidden></div>
+    <div id="zipBox" hidden></div>
+    <details class="subs" id="subs" hidden>
+      <summary class="subs-sum"><span class="subs-arrow" aria-hidden="true"></span><span class="subs-label" id="subsLabel"></span></summary>
+      <div class="subs-list" id="subsList"></div>
+    </details>
     <div class="tiles" id="tiles" role="radiogroup" aria-label="Format" hidden></div>
   </section>
 
@@ -58,13 +68,18 @@
   <footer class="foot">
     <button type="button" class="btn ghost" id="cancel" hidden>Cancel batch</button>
     <button type="submit" class="btn primary go" id="go" data-icon="arrowDown"><span id="goText">Download</span></button>
+    <button type="button" class="btn" id="schedule" data-icon="hourglass" title="Add to the schedule" aria-label="Add to the schedule"><span>Schedule</span></button>
     <button type="button" class="btn" id="startBatch" data-icon="list" title="Downloads you start next, from any site, join this window">Start a batch</button>
   </footer>
   <p class="tip" id="tip">Start a batch collects this and the next downloads from Chrome into one list</p>
 </form>
 
 <script src="icons.js"></script>
+<script src="times.js"></script>
 <script src="names.js"></script>
+<script src="dupes.js"></script>
+<script src="filetree.js"></script>
+<script src="trimmer.js"></script>
 <script src="prompt.js"></script>
 </body>
 </html>

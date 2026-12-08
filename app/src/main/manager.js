@@ -7,8 +7,15 @@ const crypto = require("crypto");
 const { spawn, execFile } = require("child_process");
 const { EventEmitter } = require("events");
 const tools = require("./tools");
-const { buildOptions, isYoutubeUrl, TTL: INFO_TTL } = require("./formats");
+const { buildOptions, isYoutubeUrl, singleVideoId, quality, pickOption, TTL: INFO_TTL } = require("./formats");
 const { downloadStream, streamDone, streamBytes, probe, AbortError } = require("./segmented");
+const { Limiter, tightest } = require("./limiter");
+const { LIMITS } = require("./settings");
+const { detectRoutes } = require("./routes");
+const { parseClip, label: clipLabel, estimate: clipEstimate, planStream, split: splitStream } = require("./clip");
+const zip = require("./zip");
+const subtitles = require("./subtitles");
+const { eachLimited } = require("./grab");
 
 const ACTIVE = new Set(["downloading", "merging", "converting"]);
 const FINISHED = new Set(["done", "error", "cancelled"]);
@@ -84,6 +91,22 @@ function nameFromUrl(url) {
   }
 }
 
+// What two links to the same download share: the id of a YouTube video, so youtu.be and watch?v= links match,
+// or else the link without its #part and without a slash at the end.
+function linkKey(url) {
+  const id = singleVideoId(url);
+  if (id) return `youtube:${id}`;
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.href.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
+const jobKey = (j) => (j.source === "youtube" && j.videoId ? `youtube:${j.videoId}` : linkKey(j.url));
+
 function uniquePath(file) {
   if (!fs.existsSync(file)) return file;
   const { dir, name, ext } = path.parse(file);
@@ -115,10 +138,55 @@ function removeQuietly(file) {
   } catch {}
 }
 
+// Renames a file, or copies it when the folders are on different drives. The original stays after a copy.
+async function moveFile(from, to) {
+  try {
+    await fs.promises.rename(from, to);
+  } catch {
+    try {
+      await fs.promises.copyFile(from, to);
+    } catch (e) {
+      removeQuietly(to);
+      throw e;
+    }
+  }
+}
+
+// Fetches a small file. A refusal carries the status, so the caller can tell an expired link from a network error.
+async function fetchFile(url, file, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw Object.assign(new Error(`The server answered ${res.status}`), { status: res.status });
+  await fs.promises.writeFile(file, Buffer.from(await res.arrayBuffer()));
+}
+
+// A subtitle link that answers with these has expired or was not ready. Asking yt-dlp again gives a fresh one.
+const STALE_LINK = new Set([403, 404, 410, 429]);
+
+// "Saved without the German and French subtitles"
+function missedNote(tracks) {
+  const names = tracks.map(subtitles.label);
+  const list = names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Saved without the ${list} subtitles`;
+}
+
 function killTree(proc) {
   if (!proc || proc.exitCode !== null) return;
   if (process.platform === "win32") execFile("taskkill", ["/T", "/F", "/PID", String(proc.pid)], { windowsHide: true }, () => {});
   else proc.kill("SIGKILL");
+}
+
+// The fields a job takes from a video's info and the format chosen for it.
+function videoFields(url, entry, option, clip) {
+  const info = entry.info;
+  const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
+  return {
+    videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
+    height: option.height || null, label: option.label,
+    selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
+    mode: http ? "segmented" : "ytdlp",
+    streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
+    expected: clipEstimate(option.size || 0, clip, info.duration || 0), infoFile: entry.file,
+  };
 }
 
 class Manager extends EventEmitter {
@@ -133,6 +201,9 @@ class Manager extends EventEmitter {
     // id -> the browser's Cookie header for a file download. Never saved, so after a
     // restart the download goes on without it.
     this.cookies = new Map();
+    // Caps all downloads together. A download with a limit of its own also has a Limiter of its own, in its runtime.
+    this.limit = new Limiter(this.globalRate());
+    settings.on?.("change", () => this.limitsChanged());
     this.load();
     this.sweepParts();
     this.ticker = setInterval(() => this.tick(), 500);
@@ -149,7 +220,8 @@ class Manager extends EventEmitter {
     let hadCookies = false;
     for (const j of rows) {
       if (!j || typeof j !== "object" || !j.id) continue;
-      if (j.streams && !Array.isArray(j.streams)) j.streams = [];
+      // A hand-edited or damaged file can hold anything here, and every later step reads each stream.
+      j.streams = Array.isArray(j.streams) ? j.streams.filter((st) => st && typeof st === "object") : [];
       // Older versions saved the browser's cookies here.
       for (const st of j.streams || []) {
         const clean = withoutCookie(st?.headers);
@@ -158,8 +230,9 @@ class Manager extends EventEmitter {
           hadCookies = true;
         }
       }
-      // Anything that was running when Downy closed comes back paused.
-      if (ACTIVE.has(j.status) || j.status === "queued") j.status = j.status === "queued" ? "queued" : "paused";
+      // Anything that was running when Downy closed comes back paused. Files on the schedule wait for
+      // the next start instead, so a restart outside the schedule's hours never starts them.
+      if (ACTIVE.has(j.status) || j.status === "queued") j.status = j.onSchedule ? "scheduled" : j.status === "queued" ? "queued" : "paused";
       // Older versions had no queue order and started files by when they were added.
       if (!Number.isFinite(j.order)) j.order = Number(j.created) || 0;
       j.speed = 0;
@@ -197,7 +270,9 @@ class Manager extends EventEmitter {
     let progress = 0;
     if (j.status === "done") progress = 1;
     else if (expected) progress = Math.min(j.downloaded / expected, 0.999);
-    const current = j.streams?.find((s) => !streamDone(s)) || j.streams?.[j.streams.length - 1];
+    // The few bytes of a clip's init stream finish at once and are not worth showing.
+    const shown = j.streams?.filter((s) => s.part !== "init");
+    const current = shown?.find((s) => !streamDone(s)) || shown?.[shown.length - 1];
     const rt = this.runtime.get(j.id);
     let segments = [];
     if (current?.segments && current.size) {
@@ -214,10 +289,15 @@ class Manager extends EventEmitter {
       kind: j.kind, status: j.status, error: j.error, downloaded: j.downloaded, expected, progress,
       speed: j.speed || 0, eta: j.eta, filepath: j.filepath, filename: j.filepath ? path.basename(j.filepath) : "",
       created: j.created, finished: j.finished, order: j.order, mode: j.mode, phase: j.phase || "",
-      stream: current ? { role: current.role, index: j.streams.indexOf(current) + 1, count: j.streams.length } : null,
+      stream: current ? { role: current.role, index: shown.indexOf(current) + 1, count: shown.length } : null,
+      clip: j.clip || null,
+      limit: j.limit || 0,
+      // yt-dlp cuts a clip out with ffmpeg and prints one progress line at the very end, so the bar has nothing to show until then.
+      indeterminate: j.mode === "ytdlp" && !!j.clip && j.status === "downloading" && !j.downloaded,
       segments, connections: segments.filter((s) => s.live).length || (rt?.proc ? this.settings.get().connections : 0),
-      postProgress: j.postProgress || 0, resumable: j.resumable,
+      postProgress: j.postProgress || 0, resumable: j.resumable, note: j.note || "",
       batch: j.batch || null, batchIndex: j.batchIndex || 0, batchAt: j.batchAt || 0, batchMode: j.batch ? j.batchMode || "one" : null,
+      scheduled: !!j.onSchedule,
     };
   }
 
@@ -233,7 +313,8 @@ class Manager extends EventEmitter {
     if (this.emitTimer) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
-      this.emit("update", this.list());
+      // Quitting destroys the tray, and an update that arrives after that makes main.js throw.
+      if (!this.stopping) this.emit("update", this.list());
     }, 150);
   }
 
@@ -255,19 +336,70 @@ class Manager extends EventEmitter {
     return counts;
   }
 
+  // Downloads that already have, or are getting, the same thing: the same link or YouTube video, or for a
+  // file the same name and size, which catches signed links that differ on every click. A finished
+  // download counts only while its file is still on disk. Failed and cancelled downloads don't count.
+  // Newest first, at most `max`.
+  duplicates({ url = "", filename = "", size = 0 } = {}, max = 5) {
+    const key = linkKey(url);
+    const name = String(filename).toLowerCase();
+    const found = [];
+    for (const j of this.jobs.values()) {
+      if (j.status === "error" || j.status === "cancelled") continue;
+      const sameFile = j.kind === "file" && name && size > 0 && j.expected === size && String(j.filename || "").toLowerCase() === name;
+      if (!(key && jobKey(j) === key) && !sameFile) continue;
+      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+      found.push(j);
+    }
+    return found
+      .sort((a, b) => (b.finished || b.created) - (a.finished || a.created))
+      .slice(0, max)
+      .map((j) => {
+        const d = this.public(j);
+        return { id: d.id, title: d.title, label: d.label, kind: d.kind, status: d.status, progress: d.progress, filename: d.filename, finished: d.finished, created: d.created, clip: d.clip };
+      });
+  }
+
+  // The YouTube videos Downy has, or is getting, out of `ids`, for the playlist picker.
+  haveVideos(ids) {
+    const want = new Set(ids);
+    const have = new Set();
+    for (const j of this.jobs.values()) {
+      if (j.source !== "youtube" || !want.has(j.videoId) || j.status === "error" || j.status === "cancelled") continue;
+      if (j.status === "done" && !(j.filepath && fs.existsSync(j.filepath))) continue;
+      have.add(j.videoId);
+    }
+    return [...have];
+  }
+
   // ----------------------------------------------------------------- control
 
   // A download is built as a draft first, so the confirm window can show its
   // default folder and name, then added with commit() once the user agrees.
-  async add(url, optionId, custom) {
-    return this.commit(await this.draftVideo(url, optionId), custom);
+  // clip is { start, end } in seconds, or empty for the whole video.
+  // subs lists the ids of the subtitle tracks picked for a video. Without it, the languages
+  // remembered from earlier downloads are used.
+  async add(url, optionId, custom, clip, subs) {
+    const job = await this.draftVideo(url, optionId, clip, subs);
+    const added = this.commit(job, custom);
+    if (Array.isArray(subs) && job.kind === "video") await this.rememberSubtitles(url, subs);
+    return added;
+  }
+
+  // The languages picked for this video are ticked again on the next one. A failure here must not undo the download.
+  async rememberSubtitles(url, picked) {
+    try {
+      const list = subtitles.tracks((await this.cache.get(url)).info);
+      if (list.length) this.settings.set({ subtitleLangs: subtitles.remember(this.settings.get().subtitleLangs, list, picked) });
+    } catch {}
   }
 
   async addFile(spec, custom) {
     return this.commit(await this.draftFile(spec), custom);
   }
 
-  // custom: { dir, name } from the confirm window. dir is an absolute folder; name has no folder in it.
+  // custom: { dir, name, schedule } from the confirm window. dir is an absolute folder; name has no folder in it.
+  // With schedule the file waits for the schedule's start time instead of joining the line.
   commit(job, custom = {}) {
     this.prepare(job, custom);
     job.order = this.lastOrder() + 1;
@@ -283,7 +415,8 @@ class Manager extends EventEmitter {
     delete job.cookies;
     if (custom.dir && path.isAbsolute(String(custom.dir))) job.customDir = path.resolve(String(custom.dir));
     if (custom.name && cleanName(custom.name)) job.customName = cleanName(custom.name);
-    if (job.customName && job.kind === "file") job.title = job.filename = this.targetName(job);
+    if (job.customName && job.kind === "file" && !job.zip) job.title = job.filename = this.targetName(job);
+    if (custom.schedule) Object.assign(job, { status: "scheduled", onSchedule: true });
   }
 
   // Adds drafts from the confirm window as one batch, in the order given, before any of them starts.
@@ -294,7 +427,7 @@ class Manager extends EventEmitter {
     const at = Date.now();
     let order = this.lastOrder();
     jobs.forEach((job, k) => {
-      this.prepare(job, { dir: custom.dir });
+      this.prepare(job, { dir: custom.dir, schedule: custom.schedule });
       Object.assign(job, { batch: id, batchIndex: k + 1, batchAt: at, batchMode: mode === "all" ? "all" : "one", order: ++order });
       this.jobs.set(job.id, job);
     });
@@ -309,23 +442,62 @@ class Manager extends EventEmitter {
     return { dir: this.dirFor(job).abs, name: this.targetName(job) };
   }
 
-  async draftVideo(url, optionId) {
+  // rawClip comes from outside, so it is checked here against the length of the video.
+  // subs is the ids of the subtitle tracks to keep, or undefined for the remembered languages.
+  async draftVideo(url, optionId, rawClip, subs) {
     const entry = await this.cache.get(url);
     const option = buildOptions(entry.info).find((o) => o.id === optionId);
     if (!option) throw new Error("That format is not available for this video");
-    const info = entry.info;
+    const clip = parseClip(rawClip, entry.info.duration || 0);
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-    const http = option.streams.length > 0 && option.streams.every((s) => /^https?$/.test(s.protocol));
     const job = {
-      id, url, source: isYoutubeUrl(url) ? "youtube" : "video", videoId: info.id, title: info.title || url, thumbnail: info.thumbnail, duration: info.duration || 0,
-      optionId, kind: option.kind, height: option.height || null, label: option.label, folder: option.folder,
-      selector: option.selector || option.streams.map((s) => s.formatId).join("+"),
-      mode: http ? "segmented" : "ytdlp",
-      streams: option.streams.map((s, i) => ({ ...s, path: "", segments: null, index: i })),
-      expected: option.size || 0, downloaded: 0, speed: 0, eta: null,
-      status: "queued", error: "", filepath: "", created: Date.now(), finished: null, infoFile: entry.file,
+      id, url, source: isYoutubeUrl(url) ? "youtube" : "video", optionId, kind: option.kind, folder: option.folder,
+      ...videoFields(url, entry, option, clip),
+      downloaded: 0, speed: 0, eta: null, status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
     };
+    if (clip) job.clip = clip;
+    if (job.kind === "video") {
+      // The links expire, so a job keeps what identifies a track and looks the link up again when it needs it.
+      const list = subtitles.tracks(entry.info);
+      const ids = Array.isArray(subs) ? subs : subtitles.preselect(list, this.settings.get().subtitleLangs);
+      const picked = list.filter((t) => ids.includes(t.id)).map(({ id, key, lang, name, auto }) => ({ id, key, lang, name, auto }));
+      if (picked.length) job.subtitles = picked;
+    }
     return job;
+  }
+
+  // A video of a playlist, before Downy has read its formats. `pick` is the quality chosen for the whole
+  // list, and run() turns it into streams once the file's turn comes, so adding 200 videos asks YouTube nothing.
+  // `sub` is the folder named after the playlist.
+  draftEntry(entry, qualityId, listTitle) {
+    const q = quality(qualityId);
+    if (!q) throw new Error("That quality is not available");
+    return {
+      id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), url: entry.url, source: "youtube", videoId: entry.id,
+      title: entry.title, thumbnail: entry.thumbnail, duration: entry.duration || 0,
+      pick: q.id, sub: safeName(listTitle), kind: q.kind, height: q.height || null, label: q.label, folder: q.folder,
+      selector: "", mode: "segmented", streams: [], expected: 0, downloaded: 0, speed: 0, eta: null,
+      status: "queued", error: "", filepath: "", created: Date.now(), finished: null,
+    };
+  }
+
+  // The videos of a listing whose ids are picked, as one batch that runs one file at a time in the playlist's order.
+  addPlaylist(listing, ids, qualityId) {
+    const wanted = new Set(ids);
+    const drafts = listing.entries.filter((e) => wanted.has(e.id)).map((e) => this.draftEntry(e, qualityId, listing.title));
+    if (!drafts.length) throw new Error("Pick at least one video");
+    return this.commitBatch(drafts, {}, "one");
+  }
+
+  // Reads the video's formats and fills in what draftVideo() would have. The folder, kind and sub stay as
+  // drafted, so a video that lacks the height still lands with the others.
+  async resolvePick(j, rt) {
+    const entry = await this.cache.get(j.url);
+    if (rt.ctrl.signal.aborted) throw new AbortError();
+    const option = pickOption(buildOptions(entry.info), j.pick);
+    if (!option) throw new Error("This video has no format for the quality picked");
+    Object.assign(j, videoFields(j.url, entry, option, null));
+    this.saveSoon();
   }
 
   // A normal file download, from the browser extension or a pasted link.
@@ -359,16 +531,38 @@ class Manager extends EventEmitter {
       id, url, source: "web", title: name, filename: name, thumbnail: null, duration: 0,
       kind: "file", ext: st.ext, label: st.ext ? st.ext.toUpperCase() : "File", folder: FILES_DIR,
       mode: "segmented", streams: [st], expected: st.size || 0, downloaded: 0, speed: 0, eta: null,
-      status: "queued", error: "", filepath: "", created: Date.now(), finished: null, resumable: info.ranges,
+      status: "queued", error: "", filepath: "", created: Date.now(), finished: null, resumable: info.ranges, mime: info.type,
       cookies: cookies || "", // commit() moves this into this.cookies
     };
     return job;
   }
 
+  // Files picked in the link grabber: [{ url, name }]. Each link is checked, 6 at a time, then the ones that
+  // work are added as one batch that runs as many at once as maxActive allows. Links that fail the check
+  // are left out and listed with the reason. cookies maps a link's origin to the browser's Cookie header.
+  async addLinks(links, { referrer = "", userAgent = "", cookies = {}, schedule = false } = {}) {
+    const cookieFor = (url) => {
+      try {
+        return String(cookies[new URL(url).origin] || "");
+      } catch {
+        return "";
+      }
+    };
+    const checked = await eachLimited(links, 6, (l) => this.draftFile({ url: l.url, referrer, userAgent, cookies: cookieFor(l.url) }));
+    const drafts = checked.filter((r) => r.ok).map((r) => r.value);
+    const failed = checked.flatMap((r, i) => (r.ok ? [] : [{ name: links[i].name || links[i].url, error: r.error }]));
+    if (!drafts.length) {
+      throw new Error(failed.length === 1 ? failed[0].error : `None of the ${failed.length} links could be downloaded. The first one says: ${failed[0]?.error}`);
+    }
+    const { batch } = this.commitBatch(drafts, { schedule }, "all");
+    return { batch, added: drafts.length, failed };
+  }
+
   pause(id) {
     const j = this.jobs.get(id);
     if (!j) return;
-    if (j.status === "queued") j.status = "paused";
+    delete j.onSchedule; // pausing by hand takes the file off the schedule
+    if (j.status === "queued" || j.status === "scheduled") j.status = "paused";
     else if (j.status === "downloading") {
       j.pausing = true;
       const rt = this.runtime.get(id);
@@ -381,8 +575,9 @@ class Manager extends EventEmitter {
 
   resume(id) {
     const j = this.jobs.get(id);
-    if (!j || !(j.status === "paused" || j.status === "error")) return;
+    if (!j || !(j.status === "paused" || j.status === "error" || j.status === "scheduled")) return;
     j.status = "queued";
+    delete j.onSchedule; // "Start now" on a scheduled file takes it off the schedule
     j.order = this.lastOrder() + 1; // a resumed file joins the end of the line
     j.error = "";
     this.save();
@@ -398,6 +593,49 @@ class Manager extends EventEmitter {
   resumeAll() {
     const paused = [...this.jobs.values()].filter((j) => j.status === "paused").sort(byOrder);
     for (const j of paused) this.resume(j.id);
+  }
+
+  // ------------------------------------------------------------ speed limit
+
+  // The Settings cap in bytes per second, or 0 for none.
+  globalRate() {
+    const s = this.settings.get();
+    return s.limitOn ? s.speedLimit : 0;
+  }
+
+  limitsChanged() {
+    this.limit.setRate(this.globalRate());
+    for (const j of this.jobs.values()) if (j.mode === "ytdlp") this.retune(j);
+  }
+
+  // rate is bytes per second for this one download. 0 removes its limit. It applies to a running download at once.
+  setLimit(id, rate) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    const n = Math.round(Number(rate));
+    const [lo, hi] = LIMITS.speedLimit;
+    j.limit = Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : 0;
+    this.runtime.get(id)?.limiter?.setRate(j.limit);
+    this.retune(j);
+    this.save();
+    this.changed();
+  }
+
+  // yt-dlp applies --limit-rate to each of its -N fragment threads, so the cap is split between them.
+  // A clip is cut by ffmpeg, which ignores the option, so it gets none.
+  ytdlpRate(j, connections) {
+    const cap = j.clip ? 0 : tightest(j.limit, this.limit.rate);
+    return cap ? Math.max(1, Math.floor(cap / Math.max(1, connections))) : 0;
+  }
+
+  // yt-dlp cannot change its rate while it runs. When the running process has the wrong one, stop only the
+  // process. Its close handler starts it again, and it carries on from its .part and fragment files like after a pause.
+  retune(j) {
+    const rt = this.runtime.get(j.id);
+    if (!rt?.proc || j.mode !== "ytdlp" || j.status !== "downloading" || rt.ctrl.signal.aborted) return;
+    if (this.ytdlpRate(j, rt.ytConns) === rt.ytRate) return;
+    rt.respawn = true;
+    killTree(rt.proc);
   }
 
   // --------------------------------------------------------------- queue order
@@ -420,6 +658,9 @@ class Manager extends EventEmitter {
     if (!j || j.status !== "queued" || j.batch || id === beforeId) return;
     const queue = this.queue();
     const slots = queue.map((x) => x.order);
+    // Rows saved before the queue had an order took their created time, which two files can share.
+    // Swapping equal values moves nothing, so the line gets distinct ones first.
+    for (let k = 1; k < slots.length; k++) if (slots[k] <= slots[k - 1]) slots[k] = slots[k - 1] + 1;
     const rest = queue.filter((x) => x !== j);
     const at = beforeId ? rest.findIndex((x) => x.id === beforeId) : -1;
     rest.splice(at < 0 ? rest.length : at, 0, j);
@@ -431,6 +672,40 @@ class Manager extends EventEmitter {
   moveToTop(id) {
     const first = this.queue()[0];
     if (first && first.id !== id) this.move(id, first.id);
+  }
+
+  // ------------------------------------------------------- the download schedule
+
+  // Scheduled files join the end of the line in their old order. Returns their ids.
+  releaseScheduled() {
+    const waiting = [...this.jobs.values()].filter((j) => j.status === "scheduled").sort(byOrder);
+    if (!waiting.length) return [];
+    let order = this.lastOrder();
+    for (const j of waiting) Object.assign(j, { status: "queued", order: ++order });
+    this.save();
+    this.changed();
+    this.schedule();
+    return waiting.map((j) => j.id);
+  }
+
+  // Merging and converting files finish, as with pause(). Without keep, files still waiting for the start
+  // are paused too: when Downy was closed at the stop time, load() already put the run's files back there.
+  parkScheduled(keep) {
+    const parked = keep ? ["queued", "downloading"] : ["queued", "downloading", "scheduled"];
+    for (const j of [...this.jobs.values()]) {
+      if (!j.onSchedule || !parked.includes(j.status)) continue;
+      const waiting = j.status === "queued";
+      this.pause(j.id); // takes the file off the schedule, which keep puts back
+      if (!keep) continue;
+      j.onSchedule = true;
+      if (waiting) j.status = "scheduled";
+    }
+    this.save();
+    this.changed();
+  }
+
+  pendingScheduled() {
+    return [...this.jobs.values()].filter((j) => j.onSchedule);
   }
 
   // ---------------------------------------------------------------- batches
@@ -493,7 +768,7 @@ class Manager extends EventEmitter {
   // Tells main.js once the last file of a batch has ended, so it can send one notification for all of them.
   batchEnded(id) {
     const jobs = this.batchJobs(id);
-    if (jobs.some((j) => j.status === "queued" || j.status === "paused" || ACTIVE.has(j.status))) return;
+    if (jobs.some((j) => j.status === "queued" || j.status === "scheduled" || j.status === "paused" || ACTIVE.has(j.status))) return;
     const saved = jobs.filter((j) => j.status === "done").length;
     const failed = jobs.filter((j) => j.status === "error").length;
     if (saved || failed) this.emit("batch-finished", { id, count: jobs.length, saved, failed });
@@ -502,6 +777,7 @@ class Manager extends EventEmitter {
   cancel(id) {
     const j = this.jobs.get(id);
     if (!j || FINISHED.has(j.status)) return;
+    delete j.onSchedule;
     const rt = this.runtime.get(id);
     if (rt) {
       j.cancelling = true;
@@ -653,7 +929,7 @@ class Manager extends EventEmitter {
     const bases = [];
     for (const j of this.jobs.values()) {
       for (const st of j.streams || []) {
-        if (!st.path) continue;
+        if (!st?.path) continue;
         used.add(path.resolve(st.path).toLowerCase());
         dirs.add(path.dirname(st.path));
       }
@@ -706,6 +982,7 @@ class Manager extends EventEmitter {
     else {
       const root = j.source === "video" ? VIDEOS_DIR : YOUTUBE_DIR;
       rel = s.organize ? `${root}/${j.folder}` : root;
+      if (j.sub) rel += `/${j.sub}`;
     }
     return { abs: path.join(s.downloadDir, ...rel.split("/")), rel };
   }
@@ -731,21 +1008,20 @@ class Manager extends EventEmitter {
       }
       return `${this.ytdlpBase(j)}.${ext}`;
     }
-    const base = safeName(j.title);
-    if (j.kind === "video") return j.height ? `${base} (${j.height}p).mp4` : `${base}.mp4`;
-    if (j.kind === "mp3") return `${base}.mp3`;
     if (j.kind === "file") return safeFileName(j.filename);
-    return `${base}.m4a`;
+    return `${this.ytdlpBase(j)}.${this.extFor(j)}`;
   }
 
   async run(j, rt) {
     try {
       if (j.kind !== "file" && !tools.find("ffmpeg")) throw new Error("ffmpeg was not found. Open Settings in Downy and click Install tools.");
+      if (j.pick && !j.streams.length) await this.resolvePick(j, rt);
       if (j.mode === "ytdlp") await this.runYtdlp(j, rt);
       else await this.runSegmented(j, rt);
       if (j.mode === "segmented") await this.postProcess(j, rt);
-      markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer);
+      if (!j.zip) markFromInternet(j.filepath, j.url, j.streams?.[0]?.headers?.Referer); // extract marks each file
       j.status = "done";
+      delete j.onSchedule;
       j.downloaded = j.expected = Math.max(j.expected, j.downloaded);
       j.finished = Date.now();
       j.speed = 0;
@@ -760,9 +1036,10 @@ class Manager extends EventEmitter {
         j.finished = Date.now();
         this.cleanup(j);
       } else if (j.pausing || e instanceof AbortError) {
-        j.status = "paused";
+        j.status = j.onSchedule ? "scheduled" : "paused";
       } else {
         j.status = "error";
+        delete j.onSchedule;
         j.error = e.message || String(e);
         j.finished = Date.now();
         this.emit("failed", this.public(j));
@@ -774,9 +1051,18 @@ class Manager extends EventEmitter {
     }
   }
 
-  async refreshUrls(j) {
+  async refreshUrls(j, route) {
     if (j.kind === "file") {
       throw Object.assign(new Error("The download link stopped working. Start the download again from the website."), { retry: false });
+    }
+    if (route && !route.primary) {
+      const entry = await this.cache.get(j.url, { fresh: true, sourceAddress: route.address });
+      for (const st of j.streams) {
+        const f = (entry.info.formats || []).find((x) => String(x.format_id) === st.formatId);
+        if (!f) throw new Error("YouTube no longer offers this format. Remove the download and start it again.");
+        st.links = { ...st.links, [route.address]: { url: f.url, headers: f.http_headers || {} } };
+      }
+      return;
     }
     const entry = await this.cache.get(j.url, { fresh: true });
     j.infoFile = entry.file;
@@ -789,21 +1075,45 @@ class Manager extends EventEmitter {
     this.saveSoon();
   }
 
+  // Cuts each stream that has an index into its init bytes and the bytes of the clip, so only those
+  // are downloaded. A stream without an index stays whole. It runs once: a resumed job keeps its plan.
+  async planClip(j, rt) {
+    if (!j.clip || j.clipPlanned) return;
+    const opts = { signal: rt.ctrl.signal, refresh: () => this.refreshUrls(j) };
+    const plans = [];
+    for (const st of j.streams) plans.push(await planStream(st, j.clip, opts));
+    j.streams = j.streams.flatMap((st, i) => (plans[i] ? splitStream(st, plans[i]) : [st]));
+    j.clipPlanned = true;
+    j.expected = j.streams.reduce((n, s) => n + (s.size || 0), 0);
+    this.saveSoon();
+  }
+
   async runSegmented(j, rt) {
     const parts = this.partsDir();
     const cookie = this.cookies.get(j.id);
     if (cookie) for (const st of j.streams) st.headers = { ...st.headers, Cookie: cookie };
     // Links from YouTube expire after a few hours, so a download resumed later needs fresh ones.
     if (j.kind !== "file" && j.streams.some((st) => !streamDone(st) && linkExpired(st.url))) await this.refreshUrls(j);
+    await this.planClip(j, rt);
+    rt.limiter = new Limiter(j.limit || 0);
+    const routes = this.settings.get().allNetworks ? await detectRoutes() : null;
+    if (rt.ctrl.signal.aborted) throw new AbortError();
+    const refreshRoute = j.kind === "file" ? undefined : (route) => this.refreshUrls(j, route);
     for (const st of j.streams) {
       if (streamDone(st) && st.path && fs.existsSync(st.path)) continue;
-      if (!st.path) st.path = path.join(parts, `${j.id}.${st.role}.${st.ext || "bin"}`);
+      if (!st.path) st.path = path.join(parts, [j.id, st.role, st.part, st.ext || "bin"].filter(Boolean).join("."));
       if (st.segments && !fs.existsSync(st.path)) st.segments = null; // part file was deleted
       await downloadStream(st, {
         connections: this.settings.get().connections,
         signal: rt.ctrl.signal,
         onBytes: (n) => (rt.bytes += n),
+        throttle: async (n, signal) => {
+          await rt.limiter.take(n, signal);
+          await this.limit.take(n, signal);
+        },
         refresh: () => this.refreshUrls(j),
+        routes,
+        refreshRoute,
       });
       j.expected = j.streams.reduce((n, s) => n + (s.size || 0), 0);
       this.saveSoon();
@@ -812,6 +1122,11 @@ class Manager extends EventEmitter {
   }
 
   async postProcess(j, rt) {
+    if (j.zip) {
+      const mark = (f) => markFromInternet(f, j.url, j.streams[0]?.headers?.Referer);
+      j.filepath = await zip.extract(j, { dir: this.targetDir(j), signal: rt.ctrl.signal, place: { clean: safeFileName, unique: uniquePath, mark } });
+      return;
+    }
     const out = uniquePath(path.join(this.targetDir(j), this.targetName(j)));
     if (j.kind === "file") {
       const from = j.streams[0].path;
@@ -829,44 +1144,115 @@ class Manager extends EventEmitter {
       j.filepath = out;
       return;
     }
-    const inputs = j.streams.map((s) => s.path);
+    const subs = j.kind === "video" && j.subtitles?.length ? await this.fetchSubtitles(j, rt) : [];
+    const embed = subs.length > 0 && !this.settings.get().subtitleFiles;
+    const media = this.mediaInputs(j);
+    const inputs = media.flatMap((i) => (j.clip ? ["-ss", String(i.seek), "-i", i.url] : ["-i", i.url]));
+    const cut = j.clip ? ["-t", String(j.clip.end - j.clip.start)] : [];
     const meta = ["-metadata", `title=${j.title}`, "-metadata", `comment=${j.url}`];
+    const videoArgs = (container, file) => {
+      const mux = embed ? subtitles.muxArgs(subs, media.length, container) : { inputs: [], outputs: [] };
+      const maps = media.length === 2 ? ["-map", "0:v:0", "-map", "1:a:0"] : mux.inputs.length ? ["-map", "0:v:0", "-map", "0:a:0?"] : [];
+      const tail = container === "mp4" ? ["-movflags", "+faststart", file] : [file];
+      return [...inputs, ...mux.inputs, ...maps, "-c", "copy", ...mux.outputs, ...cut, ...meta, ...tail];
+    };
     let args;
-    if (j.kind === "video" && inputs.length === 2) {
+    if (j.kind === "video") {
       j.status = "merging";
-      args = ["-i", inputs[0], "-i", inputs[1], "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", ...meta, "-movflags", "+faststart", out];
-    } else if (j.kind === "video") {
-      j.status = "merging";
-      args = ["-i", inputs[0], "-c", "copy", ...meta, "-movflags", "+faststart", out];
+      args = videoArgs("mp4", out);
     } else if (j.kind === "mp3") {
       j.status = "converting";
-      args = ["-i", inputs[0], "-vn", "-c:a", "libmp3lame", "-q:a", "0", ...meta, out];
+      args = [...inputs, "-vn", "-c:a", "libmp3lame", "-q:a", "0", ...cut, ...meta, out];
     } else {
       j.status = "converting";
       // Without m4a audio the picker falls back to webm (opus), which an .m4a file cannot hold.
       const codec = j.streams[0].ext === "m4a" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k"];
-      args = ["-i", inputs[0], "-vn", ...codec, ...meta, out];
+      args = [...inputs, "-vn", ...codec, ...cut, ...meta, out];
     }
     j.postProgress = 0;
     this.changed();
     // A stopped or failed ffmpeg leaves a broken file behind; uniquePath made sure it is ours.
     try {
-      await this.ffmpeg(args, j, rt);
-    } catch (e) {
-      removeQuietly(out);
-      if (j.kind !== "video" || rt.ctrl.signal.aborted) throw e;
-      // Some codec pairs do not fit in MP4. MKV holds anything.
-      const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
       try {
-        await this.ffmpeg([...args.slice(0, -3), mkv], j, rt);
-      } catch (e2) {
-        removeQuietly(mkv);
-        throw e2;
+        await this.ffmpeg(args, j, rt);
+        j.filepath = out;
+      } catch (e) {
+        removeQuietly(out);
+        if (j.kind !== "video" || rt.ctrl.signal.aborted) throw e;
+        // Some codec pairs do not fit in MP4. MKV holds anything.
+        const mkv = uniquePath(out.replace(/\.mp4$/, ".mkv"));
+        try {
+          await this.ffmpeg(videoArgs("mkv", mkv), j, rt);
+        } catch (e2) {
+          removeQuietly(mkv);
+          throw e2;
+        }
+        j.filepath = mkv;
       }
-      j.filepath = mkv;
-      return;
+      if (subs.length && !embed) {
+        const { dir, name } = path.parse(j.filepath);
+        for (const s of subs) {
+          const lang = cleanName(s.lang) || "und";
+          await moveFile(s.file, uniquePath(path.join(dir, `${name}.${lang}${s.auto ? ".auto" : ""}.srt`)));
+        }
+      }
+    } finally {
+      for (const s of subs) removeQuietly(s.file);
     }
-    j.filepath = out;
+  }
+
+  // Each picked track as an .srt in the parts folder, cut to the clip. Subtitle links expire, so
+  // they are looked up when needed, and once per job afresh. A track that still fails is left out
+  // and named in j.note: the video matters more than its subtitles.
+  async fetchSubtitles(j, rt) {
+    const parts = this.partsDir();
+    let refreshed = false;
+    const lookUp = async (id, fresh) => subtitles.tracks((await this.cache.get(j.url, { fresh })).info).find((t) => t.id === id);
+    const ready = [];
+    const skipped = [];
+    for (const [k, s] of j.subtitles.entries()) {
+      let raw = "";
+      const fetchTrack = async (track) => {
+        if (!track) throw new Error("This video no longer lists the track");
+        raw = path.join(parts, `${j.id}.sub.${k}.in.${track.ext}`);
+        await fetchFile(track.url, raw, rt.ctrl.signal);
+      };
+      const srt = path.join(parts, `${j.id}.sub.${k}.srt`);
+      try {
+        try {
+          await fetchTrack(await lookUp(s.id, false));
+        } catch (e) {
+          if (rt.ctrl.signal.aborted || refreshed || (e.status && !STALE_LINK.has(e.status))) throw e;
+          refreshed = true;
+          await fetchTrack(await lookUp(s.id, true));
+        }
+        await this.ffmpeg(subtitles.convertArgs(raw, srt, j.clip), j, rt);
+        ready.push({ ...s, file: srt });
+      } catch {
+        removeQuietly(srt);
+        if (rt.ctrl.signal.aborted) throw new AbortError();
+        skipped.push(s);
+      } finally {
+        if (raw) removeQuietly(raw);
+      }
+    }
+    j.note = skipped.length ? missedNote(skipped) : "";
+    return ready;
+  }
+
+  // What ffmpeg reads for each role. A clip's init bytes and clip bytes are two files that its concat
+  // protocol reads as one. ffmpeg counts such a file from the start of its first fragment, so the
+  // seek is the clip start less the time that fragment starts.
+  mediaInputs(j) {
+    const roles = [...new Set(j.streams.map((s) => s.role))];
+    return roles.map((role) => {
+      const parts = j.streams.filter((s) => s.role === role);
+      const t0 = parts[parts.length - 1].t0 || 0;
+      return {
+        url: parts.length > 1 ? `concat:${parts.map((s) => s.path).join("|")}` : parts[0].path,
+        seek: j.clip ? Math.max(0, Number((j.clip.start - t0).toFixed(6))) : null,
+      };
+    });
   }
 
   ffmpeg(args, j, rt) {
@@ -876,8 +1262,9 @@ class Manager extends EventEmitter {
       let err = "";
       proc.stdout.on("data", (d) => {
         const m = /out_time_(?:us|ms)=(\d+)/.exec(String(d));
-        if (m && j.duration) {
-          j.postProgress = Math.min(1, Number(m[1]) / 1e6 / j.duration);
+        const length = j.clip ? j.clip.end - j.clip.start : j.duration;
+        if (m && length) {
+          j.postProgress = Math.min(1, Number(m[1]) / 1e6 / length);
           this.changed();
         }
       });
@@ -913,6 +1300,8 @@ class Manager extends EventEmitter {
       }
       if (rt.ctrl.signal.aborted) throw new AbortError();
     }
+    rt.ytConns = s.connections;
+    rt.ytRate = this.ytdlpRate(j, s.connections);
     // yt-dlp would otherwise load a yt-dlp.conf from the save folder given to -P,
     // where anything that downloads into that folder could have put one.
     const args = [
@@ -926,8 +1315,14 @@ class Manager extends EventEmitter {
       ...tools.jsRuntimeArgs(),
     ];
     if (j.kind === "video") args.push("--merge-output-format", "mp4");
+    if (j.clip) args.push("--download-sections", `*${j.clip.start}-${j.clip.end}`);
+    if (j.kind === "video" && j.subtitles?.length && !j.clip) {
+      args.push("--write-subs", "--write-auto-subs", "--sub-langs", j.subtitles.map((t) => t.key).join(","));
+      args.push(...(s.subtitleFiles ? ["--convert-subs", "srt"] : ["--embed-subs"]));
+    }
     if (j.kind === "mp3") args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
     if (j.kind === "audio" && j.streams?.[0]?.ext !== "m4a") args.push("-x", "--audio-format", "m4a");
+    if (rt.ytRate) args.push("--limit-rate", String(rt.ytRate));
     // The info file is the value of --load-info-json. A page URL goes last, after "--",
     // so yt-dlp reads it as a URL even if it starts with "-".
     if (infoFile) args.push("--load-info-json", infoFile);
@@ -945,10 +1340,12 @@ class Manager extends EventEmitter {
           const m = PROGRESS_RE.exec(line);
           if (m) {
             const done = Number(m[1]) || 0;
+            // yt-dlp's bytes pass outside the limiter, so they are charged to it and the other downloads make room.
+            // The first reading of a part is not charged, since a resumed part starts with the bytes already on disk.
             if (m[6] !== partId) {
               partDone += partBytes;
               partId = m[6];
-            }
+            } else this.limit.charge(done - partBytes);
             partBytes = done;
             j.downloaded = partDone + done;
             j.speed = Number(m[4]) || 0;
@@ -966,7 +1363,10 @@ class Manager extends EventEmitter {
       proc.on("close", (code) => {
         rt.proc = null;
         if (rt.ctrl.signal.aborted || j.pausing || j.cancelling) reject(new AbortError());
-        else if (code === 0) resolve();
+        else if (rt.respawn && code !== 0) {
+          rt.respawn = false;
+          this.runYtdlp(j, rt).then(resolve, reject);
+        } else if (code === 0) resolve();
         else reject(new Error(tail.filter((t) => t.startsWith("ERROR")).pop() || tail.pop() || "yt-dlp failed"));
       });
       rt.ctrl.signal.addEventListener("abort", () => killTree(proc), { once: true });
@@ -976,7 +1376,9 @@ class Manager extends EventEmitter {
   ytdlpBase(j) {
     // A name typed with the extension (like "clip.mp4") must not end up as "clip.mp4.mp4".
     if (j.customName) return safeName(j.customName.replace(new RegExp(`\\.${this.extFor(j)}$`, "i"), ""));
-    return safeName(j.title) + (j.kind === "video" && j.height ? ` (${j.height}p)` : "");
+    // "Title (720p, 1m00s-2m30s)": the quality and the clip, so a clip never shares a name with the whole video.
+    const extra = [j.kind === "video" && j.height ? `${j.height}p` : "", j.clip ? clipLabel(j.clip) : ""].filter(Boolean);
+    return safeName(j.title) + (extra.length ? ` (${extra.join(", ")})` : "");
   }
 
   // Deletes a job's temporary files. Only ever touches files in a parts folder.
@@ -985,6 +1387,14 @@ class Manager extends EventEmitter {
     for (const st of j.streams || []) {
       if (st.path && this.isPartsDir(path.dirname(st.path))) removeQuietly(st.path);
       delete st.headers; // they can hold the browser's cookies and are not needed any more
+    }
+    if (j.subtitles?.length) {
+      const parts = path.join(this.dataDir, "parts");
+      let names = [];
+      try {
+        names = fs.readdirSync(parts);
+      } catch {}
+      for (const n of names) if (n.startsWith(`${j.id}.sub.`)) removeQuietly(path.join(parts, n));
     }
     if (j.mode !== "ytdlp") return;
     // yt-dlp names its temp files after the output name, so keep those of other unfinished jobs.
@@ -1005,4 +1415,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, FINISHED, ACTIVE };
+module.exports = { Manager, FINISHED, ACTIVE, linkKey };

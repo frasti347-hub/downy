@@ -14,21 +14,33 @@ The code is in `app/src/main/segmented.js`.
 - The queue saves the start, end and current offset of every segment to disk every second. A download that was paused, or cut off by a crash or a restart, resumes from those offsets. If the part file was deleted, that stream starts over.
 - A server without Range support gets a single connection, which starts from zero again after an interruption.
 
+All connections across all downloads share one token bucket for the global speed limit, and each download has its own bucket on top. A connection waits for its bytes after each chunk it writes, so TCP backpressure slows the server down and work stealing keeps working. Each connection has already read one chunk (up to 128 KB) before it waits, so a download can run over the limit once, at the start, by its connection count times one chunk: 2 MB for 16 connections. After that the rate holds the limit. Downloads that run through `yt-dlp` (HLS and DASH formats) get `--limit-rate` split across their `-N` fragment threads, since `yt-dlp` applies the limit per thread, and their bytes are charged to the shared bucket. Changing any limit applies live. A running `yt-dlp` download restarts only its process and resumes from its part files. A clip cut through `yt-dlp` uses `ffmpeg`, which ignores the limit.
+
 ## What else it does
 
 - Runs several downloads at the same time (3 by default) and queues the rest. You can pause and resume one download or all of them.
+- Caps download speed globally in Settings or per download from its row. Changes apply live to running downloads.
+- Schedules downloads for later. The clock button in the composer and the Schedule button in the confirm window add a download to the schedule instead of starting it. In Settings, Schedule, you set a start time, once or every day, and an optional stop time. At the stop time unfinished downloads pause and keep their progress. When the scheduled downloads finish, Downy can sleep or shut down Windows after a 60 second countdown you can cancel. The schedule survives a restart of Downy or Windows. If Downy was closed at the start time, it starts the scheduled downloads when it opens, unless the stop time has passed.
 - Takes over normal Chrome downloads of 1 MB or more, with the page's cookies and referrer, so signed-in downloads work. Chrome keeps the download when Downy is closed or the link only works inside the browser. The extension popup has a switch to turn this off. You can also paste any file link into Downy.
 - Downloads videos from the sites yt-dlp supports, such as Vimeo, Reddit, X, Dailymotion or YouTube. The extension shows a "Download this video" button when the pointer is over a video, embedded players included. Downy uses yt-dlp only to read the page and list the formats. It downloads plain HTTP streams with its own segmented downloader and joins video and audio with ffmpeg. Formats that come as HLS or DASH fragments go through yt-dlp. On a site yt-dlp doesn't know, no button shows. Downy asks yt-dlp about the page once, with its catch-all "generic" extractor turned off, and gets an answer in about a second. The extension passes the site's cookies to yt-dlp, so videos that need a sign-in work. YouTube never gets cookies, because yt-dlp warns that they can get an account flagged.
 - Asks before each download from Chrome in a small window near the top of the screen. After you pick a quality in the menu on the page, or when Chrome hands over a file, the window shows the file name, the folder and, for a video, the format, and you can change all three. Enter starts the download and Esc cancels it. Turn it off in Settings, Ask before each download.
+- Downloads only part of a video. Click Trim in the confirm window or in the format picker to get a filmstrip of the video, and drag its two ends to the part you want, or drag the middle to move the whole part. The frame under a moving end shows on the picture, and the arrow keys move a focused end by one second, ten with Shift. The filmstrip comes from YouTube's storyboard images; sites without them get a plain strip. Downy reads the index at the start of the video and audio streams, fetches only the bytes of the fragments that cover the range with Range requests, and trims them with ffmpeg without re-encoding, so the start lands on the nearest keyframe before it. The progress bar is live, and a paused clip resumes. The file name carries the range, like `Title (720p, 1m00s-2m30s).mp4`. Streams without that index, such as WebM, are downloaded whole before the cut, and formats that come as HLS or DASH fragments are cut by yt-dlp, which shows no progress until it is done.
+- Downloads subtitles for videos. Pick languages in the confirm window or in the format picker (your choice is remembered for the next video), and Downy embeds them as soft tracks inside the video or saves them as `.srt` files beside it when set in Settings. Clips get subtitles cut to the clip, and audio downloads get none.
+- Downloads only the files you pick from a ZIP archive. When the server answers Range requests, Downy reads the archive's file list from its end (the central directory), and the confirm window (Choose files) or the panel under a pasted `.zip` link shows the files as a tree. Downy then fetches only the byte ranges of the picked files and unpacks them, checking each file's size and CRC32. One file lands in Downloads under its own name, several in a folder named after the archive. Names from the archive can't climb out of that folder or use Windows device names. Encrypted files, and files packed with methods other than store and deflate, can't be picked.
+- Downloads YouTube playlists and channels. Paste a playlist link or a channel link (its Videos, Shorts or Live tab, Videos when the link names no tab), and the panel under the box lists every video with a check box, its thumbnail and its length. Pick the videos, with Select all and Select none, and one quality for all of them, from the same list the single video picker offers, MP3 and M4A included. Downy lists the videos with one `yt-dlp --flat-playlist` call, about 3 seconds for 180 videos, and reads each video's formats only when its turn comes, so a long list is added at once. The videos run as one batch, one at a time in the playlist's order, and land in a folder named after the playlist. A video that lacks the quality picked gets the next lower one and stays in that folder. A link to a video inside a playlist (`watch?v=...&list=...`) still downloads that one video, and its picker has a Whole playlist button. In Chrome, the menu on a video in a playlist has Whole playlist in Downy, and the extension popup has Download this playlist in Downy on playlist and channel pages.
+- Warns before downloading something twice. A pasted link, a download from Chrome or a YouTube video that Downy already has, or is still downloading, gets an amber note such as "You already have this as 1080p, saved yesterday", with Show file and Download again. A file counts as the same when its link matches, or when its name and size match, which catches signed links that change on every click. A YouTube video counts by its id, so `youtu.be` and `watch?v=` links match. Finished files count only while they are still on disk. With Ask before each download off, a duplicate from Chrome still opens the confirm window, and a new file starts at once. The playlist picker unticks the videos Downy has and marks them "Have it". Turn it off in Settings, Chrome, Warn about files you already have.
+- Grabs the links to files on a page. In the extension popup, Grab links to files on this page collects every link in the page and its frames whose path ends in a file name, plus the sources of video and audio elements, and sends them to Downy with each site's cookies. Downy drops links to web pages, sorts the rest into Archives, Programs, Documents, Video, Audio, Images and Other, and lists them with a check box each and a chip per type. Files Downy already has start unticked. Downy checks the picked links 6 at a time and adds the ones that work as one batch into Downloads, running as many at once as Settings, Speed allows. Links that fail are named in a message.
 - Sorts finished files inside the download folder you choose:
 
   ```
   Downloads\          files from Chrome and pasted file links
   YouTube\
     MP3\  M4A\  720p\  1080p\  2160p\ ...
+    720p\<playlist name>\   a playlist, inside the folder of the quality picked
   Videos\             videos from every other site, sorted the same way
     720p\  1080p\  Best\ ...
   ```
+- Searches the Finished list by title, file name, site or folder. Press Ctrl+F to jump to it and Esc to clear.
 - Lives in the system tray. Closing the window keeps downloads running. Quit from the tray icon.
 - Can start with Windows (Settings, Start with Windows).
 
@@ -42,11 +54,12 @@ The code is in `app/src/main/segmented.js`.
   - `src/main/prompt.js` and `src/renderer/prompt.html` are the small window that asks before a download starts.
   - `src/main/installer.js` installs missing tools with winget.
   - `src/main/extension.js` copies the bundled extension into Downy's data folder and tracks whether Chrome has loaded it.
+  - `src/main/grab.js` sorts the links the link grabber sends into files by type.
 - `extension/` is the Chrome extension. The installer bundles it.
   - `overlay.js` is the button and the quality menu.
   - `content.js` puts it over the YouTube player, and `video.js` over videos on every other site.
   - `background.js` talks to Downy and hands Chrome downloads over to it.
-  - `popup.html` lists recent downloads.
+  - `popup.html` lists recent downloads and has the link grabber button.
 
 ## Requirements
 
@@ -108,7 +121,7 @@ npm run lint       # ESLint for the app and the extension
 npm test           # unit tests, no Electron or yt-dlp needed
 ```
 
-For testing, `DOWNY_USER_DATA` points Downy at a separate settings and history folder, `DOWNY_PORT` moves the local API off 9614, `DOWNY_UPDATE_URL` points the updater at a folder with `latest.yml` and a setup exe instead of GitHub, and `DOWNY_SCREENSHOT` saves screenshots of the window every few seconds. `DOWNY_USER_DATA` and `DOWNY_SCREENSHOT` only work when Downy runs from source with `npm start`. `DOWNY_UPDATE_URL` only works in an installed build, since the updater is off when running from source.
+For testing, `DOWNY_USER_DATA` points Downy at a separate settings and history folder, `DOWNY_PORT` moves the local API off 9614, `DOWNY_UPDATE_URL` points the updater at a folder with `latest.yml` and a setup exe instead of GitHub, and `DOWNY_SCREENSHOT` saves screenshots of the window every few seconds. `DOWNY_PORT` and `DOWNY_UPDATE_URL` work in any build. The others only work when Downy runs from source with `npm start`, and `app/src/main/dev.js` lists which is which. `DOWNY_UPDATE_URL` only works in an installed build, since the updater is off when running from source.
 
 A yt-dlp from somewhere other than winget is not upgraded by Downy. Keep it current with `yt-dlp -U`.
 

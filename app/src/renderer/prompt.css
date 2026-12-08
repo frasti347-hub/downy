@@ -22,7 +22,7 @@ h1, p { margin: 0; }
   -webkit-app-region: drag;
 }
 .card .sky-card { --sky-size: 1440px auto; --sky-cell: 3px; --veil-middle: 50%; }
-.card button, .card input, .card select, .card .files, .card .pic { -webkit-app-region: no-drag; }
+.card button, .card input, .card select, .card .files, .card .pic, .card .subs { -webkit-app-region: no-drag; }
 .card.collecting { padding-top: 16px; border-color: rgb(from var(--accent-hi) r g b / 24%); box-shadow: inset 0 1px 0 #ffffff12, inset 0 -18px 28px -20px rgb(from var(--accent-glow) r g b / 60%), 0 0 0 3px rgb(from var(--accent) r g b / 10%); }
 @keyframes rise { from { opacity: 0; transform: translateY(-6px) scale(.99); } }
 
@@ -30,6 +30,12 @@ h1, p { margin: 0; }
 .title { font-size: 17px; font-weight: 600; line-height: 1.3; padding: 0 2px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sub { display: flex; gap: 10px; align-items: baseline; min-width: 0; color: var(--muted); font-size: 12.5px; padding: 0 2px; margin-top: -10px; }
 .sub > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A download Downy already has. Amber like a paused download in the main window. */
+.dup { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: -4px; padding: 7px 10px; border-radius: 10px; color: #e8c27c; background: #e8c27c12; border: 1px solid #e8c27c2e; font-size: 12.5px; }
+.dup-text { flex: 1; min-width: 0; }
+.dup .ic { width: 15px; height: 15px; }
+.dup .link { color: #f3d9a6; }
+.nm .have { color: #e8c27c; font-weight: 500; }
 .link { flex: none; border: 0; background: none; padding: 0; color: var(--accent-hi); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .link:hover { color: var(--accent-ink); }
 .x { width: 32px; height: 32px; border-radius: 9px; border: 0; display: grid; place-items: center; background: #ffffff0d; color: var(--text); flex: none; }
@@ -63,6 +69,12 @@ h1, p { margin: 0; }
 .name input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none; user-select: text; }
 .ext { color: var(--faint); padding-left: 2px; }
 
+/* The range of a video to download: two times and its length in words. */
+/* The trimmer, and the frame under its handle shown over the picture while it moves. */
+.clip-row { margin: 2px 0 4px; }
+.pic .screen { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .12s; background: #03030a; }
+.pic .screen.on { opacity: 1; }
+
 /* The formats in one row, each with its size. */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 6px; }
 .pick {
@@ -78,6 +90,26 @@ h1, p { margin: 0; }
   box-shadow: var(--s), inset 0 0 0 1px rgb(from var(--accent-hi) r g b / 35%);
 }
 .pick[aria-checked="true"] span { color: var(--text-soft); }
+
+.subs { border-radius: 12px; border: 1px solid var(--line); background: #03030a8c; }
+.subs[open] { border-color: var(--line-accent); }
+.subs-sum { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; list-style: none; font-size: 13px; color: var(--muted); }
+.subs-sum::-webkit-details-marker { display: none; }
+.subs-arrow { position: relative; width: 12px; height: 12px; flex: none; }
+.subs-arrow::before {
+  content: ""; position: absolute; left: 2px; top: 3px; width: 5px; height: 5px;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s;
+}
+.subs[open] .subs-arrow::before { transform: rotate(45deg); top: 2px; left: 3px; }
+.subs-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subs-label b { color: var(--text-soft); font-weight: 500; }
+.subs-list { max-height: 130px; overflow-y: auto; padding: 4px 0 6px; border-top: 1px solid var(--line-soft); }
+.subs-list::-webkit-scrollbar { width: 8px; }
+.subs-list::-webkit-scrollbar-thumb { background: #b4aaff26; border-radius: 8px; border: 2px solid #0000; background-clip: padding-box; }
+.subs-group { padding: 6px 12px 2px; font-size: 11.5px; font-weight: 500; color: var(--faint); }
+.subs-item { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 13px; color: var(--text-soft); cursor: pointer; }
+.subs-item:hover { background: #b4aaff0d; }
+.subs-item input { width: 15px; height: 15px; flex: none; margin: 0; accent-color: var(--accent); cursor: pointer; }
 
 /* ----------------------------------------------- several downloads, or a batch */
 

@@ -1,13 +1,27 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { once } = require("events");
 const { Manager } = require("../src/main/manager");
-const { tempDir, fileServer, randomBytes } = require("./helpers");
+const { fileServer, randomBytes } = require("./helpers");
 
+// Every Manager made on a folder shuts down, which stops its downloads, before the folder is deleted.
+const managersIn = new Map();
+
+// With `root` the Manager opens the data of an earlier one, like Downy does when it starts again.
 function manager(t, extra = {}) {
-  const root = tempDir(t, "downy-manager-");
+  let root = extra.root;
+  if (!root) {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "downy-manager-"));
+    managersIn.set(root, []);
+    t.after(async () => {
+      for (const m of managersIn.get(root)) await m.shutdown();
+      managersIn.delete(root);
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+  }
   const dataDir = path.join(root, "data");
   const values = { downloadDir: path.join(root, "Downy"), connections: 4, maxActive: 3, organize: true, ...extra.settings };
   if (extra.saved) {
@@ -15,7 +29,7 @@ function manager(t, extra = {}) {
     fs.writeFileSync(path.join(dataDir, "downloads.json"), JSON.stringify(extra.saved));
   }
   const m = new Manager({ dataDir, cache: extra.cache || {}, settings: { get: () => values } });
-  t.after(() => m.shutdown());
+  managersIn.get(root).push(m);
   return { m, root, dataDir, values };
 }
 
@@ -169,44 +183,98 @@ test("pause, cancel and clear work on downloads that are not running", (t) => {
 
 // ----------------------------------------------------------------- queue order
 
-// Queued rows as an older Downy saved them, with no order field.
-const queuedRows = (n) => Array.from({ length: n }, (_, k) => ({
-  id: `q${k + 1}`, title: `file ${k + 1}`, kind: "file", source: "web", status: "queued",
-  mode: "segmented", streams: [], downloaded: 0, expected: 100, created: 1000 + k,
+// Saved downloads for small files on the test server. Rows without an order are how an
+// older Downy saved them.
+const rowsFor = (base, ids, extra = {}) => ids.map((id, k) => ({
+  id, title: `${id}.bin`, filename: `${id}.bin`, kind: "file", source: "web", ext: "bin", status: "queued", mode: "segmented",
+  streams: [{ role: "file", formatId: "", ext: "bin", protocol: "http", url: `${base}/${id}.bin`, headers: {}, size: 0, path: "", segments: null, index: 0 }],
+  downloaded: 0, expected: 0, created: 1000 + k, ...extra,
 }));
+const filesFor = (ids, extra = {}) => Object.fromEntries(ids.map((id) => [`/${id}.bin`, { body: randomBytes(2048), ...extra }]));
+const at = (id) => `/${id}.bin`;
+const statuses = (m) => Object.fromEntries(m.list().map((d) => [d.id, d.status]));
+// Ids in the order the server was first asked for their file.
+const askedFor = (srv) => srv.requested().map((p) => path.basename(p, ".bin"));
+// Gives a request that should not happen the time to arrive.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 
-// Records which jobs schedule() starts instead of downloading anything.
-function recordStarts(m) {
-  const started = [];
-  m.start = (j) => {
-    j.status = "downloading";
-    started.push(j.id);
-  };
-  return started;
+// Resolves with the names of the next n saved files, in the order they were saved.
+function savedNames(m, n) {
+  const names = [];
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      m.off("finished", onFinished);
+      reject(new Error(`Only ${names.length} of ${n} files were saved: ${names.join(", ")}`));
+    }, 5000);
+    const onFinished = (d) => {
+      names.push(path.basename(d.filepath));
+      if (names.length < n) return;
+      clearTimeout(timer);
+      m.off("finished", onFinished);
+      resolve(names);
+    };
+    m.on("finished", onFinished);
+  });
 }
 
-test("rows without an order take their created time, so the queue keeps its old order", (t) => {
-  const { m } = manager(t, { saved: queuedRows(3).reverse(), settings: { maxActive: 1 } });
-  const started = recordStarts(m);
-  m.schedule();
-  assert.deepEqual(started, ["q1"]);
+// Resolves once the statuses the list shows pass check.
+function until(m, check) {
+  return new Promise((resolve, reject) => {
+    const onUpdate = () => {
+      if (!check(statuses(m))) return;
+      clearTimeout(timer);
+      m.off("update", onUpdate);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      m.off("update", onUpdate);
+      reject(new Error(`The list stayed at ${JSON.stringify(statuses(m))}`));
+    }, 5000);
+    m.on("update", onUpdate);
+    onUpdate();
+  });
+}
+
+test("the queue starts the file with the lowest order first", async (t) => {
+  const ids = ["q1", "q2", "q3"];
+  const srv = await fileServer(t, filesFor(ids));
+  const rows = rowsFor(srv.base, ids);
+  [3, 1, 2].forEach((order, k) => (rows[k].order = order));
+  const { m } = manager(t, { saved: rows, settings: { maxActive: 1 } });
+  const saved = savedNames(m, 3);
+  m.schedule(); // Downy starts
+  await saved;
+  assert.deepEqual(askedFor(srv), ["q2", "q3", "q1"]);
 });
 
-test("move puts a waiting file in front of another and schedule follows the new order", (t) => {
-  const { m } = manager(t, { saved: queuedRows(4), settings: { maxActive: 1 } });
+test("rows without an order take their created time, so the queue keeps its old order", async (t) => {
+  const ids = ["q1", "q2", "q3"];
+  const srv = await fileServer(t, filesFor(ids));
+  const { m } = manager(t, { saved: rowsFor(srv.base, ids).reverse(), settings: { maxActive: 1 } });
+  const saved = savedNames(m, 3);
+  m.schedule();
+  await saved;
+  assert.deepEqual(askedFor(srv), ["q1", "q2", "q3"]);
+});
+
+test("move and moveToTop change which waiting file starts next", async (t) => {
+  const ids = ["q1", "q2", "q3", "q4"];
+  const srv = await fileServer(t, filesFor(ids));
+  const { m } = manager(t, { saved: rowsFor(srv.base, ids), settings: { maxActive: 1 } });
   m.move("q4", "q2");
   assert.deepEqual(m.queue().map((j) => j.id), ["q1", "q4", "q2", "q3"]);
   m.move("q1", null);
   assert.deepEqual(m.queue().map((j) => j.id), ["q4", "q2", "q3", "q1"]);
   m.moveToTop("q3");
   assert.deepEqual(m.queue().map((j) => j.id), ["q3", "q4", "q2", "q1"]);
-  const started = recordStarts(m);
+  const saved = savedNames(m, 4);
   m.schedule();
-  assert.deepEqual(started, ["q3"]);
+  await saved;
+  assert.deepEqual(askedFor(srv), ["q3", "q4", "q2", "q1"]);
 });
 
 test("move ignores files that are not waiting", (t) => {
-  const rows = queuedRows(3);
+  const rows = rowsFor("https://example.com", ["q1", "q2", "q3"]);
   rows[2].status = "paused";
   const { m } = manager(t, { saved: rows });
   m.move("q3", "q1");
@@ -214,17 +282,20 @@ test("move ignores files that are not waiting", (t) => {
   assert.deepEqual(m.queue().map((j) => j.id), ["q1", "q2"]);
 });
 
-test("a new or resumed file joins the end of the line", (t) => {
-  const rows = queuedRows(3);
+test("a resumed file joins the end of the line, and so does a new one", async (t) => {
+  const ids = ["q1", "q2", "q3"];
+  const srv = await fileServer(t, { ...filesFor(ids), "/new.bin": { body: randomBytes(2048) } });
+  const rows = rowsFor(srv.base, ids);
   rows[0].status = "paused";
-  const { m } = manager(t, { saved: rows });
-  m.start = () => {}; // keep everything waiting
+  const { m } = manager(t, { saved: rows, settings: { maxActive: 1 } });
+  const saved = savedNames(m, 4);
   m.resume("q1");
-  assert.deepEqual(m.queue().map((j) => j.id), ["q2", "q3", "q1"]);
+  await m.addFile({ url: `${srv.base}/new.bin` });
+  assert.deepEqual(await saved, ["q2.bin", "q3.bin", "q1.bin", "new.bin"]);
 });
 
 test("remove takes a list of ids", (t) => {
-  const rows = queuedRows(3).map((r) => ({ ...r, status: "done" }));
+  const rows = rowsFor("https://example.com", ["q1", "q2", "q3"], { status: "done" });
   const { m, dataDir } = manager(t, { saved: rows });
   m.remove(["q1", "q3"]);
   assert.deepEqual(m.list().map((d) => d.id), ["q2"]);
@@ -232,114 +303,406 @@ test("remove takes a list of ids", (t) => {
 });
 
 test("files that were running when Downy restarts come back at the front of the line", async (t) => {
-  const { m } = manager(t, { saved: queuedRows(4) });
-  for (const id of ["q3", "q4"]) {
-    m.get(id).status = "downloading";
-    m.runtime.set(id, { ctrl: new AbortController(), proc: null, done: Promise.resolve() });
-  }
-  await m.shutdown({ resume: true });
-  assert.deepEqual(m.queue().map((j) => j.id), ["q3", "q4", "q1", "q2"]);
+  const ids = ["b1", "b2", "q3", "q4"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  // b2 waits behind b1 in a one at a time batch, so it waits with a lower order than the running q3 and q4.
+  const rows = rowsFor(srv.base, ids).map((r, k) => ({ ...r, order: k + 1 }));
+  Object.assign(rows[0], { batch: "x", batchIndex: 1, batchAt: 1, batchMode: "one" });
+  Object.assign(rows[1], { batch: "x", batchIndex: 2, batchAt: 1, batchMode: "one" });
+  const before = manager(t, { saved: rows, settings: { maxActive: 3 } });
+  before.m.schedule();
+  await Promise.all(["b1", "q3", "q4"].map((id) => srv.asked(at(id))));
+  assert.equal(statuses(before.m).b2, "queued");
+  await before.m.shutdown({ resume: true });
+
+  // The new Downy runs one file at a time, so the order it saves them in is the order of the line.
+  const { m } = manager(t, { root: before.root, settings: { maxActive: 1 } });
+  for (const id of ids) srv.release(at(id));
+  const saved = savedNames(m, 4);
+  m.schedule();
+  assert.deepEqual(await saved, ["b1.bin", "q3.bin", "q4.bin", "b2.bin"]);
 });
 
 // ---------------------------------------------------------------------- batches
 
-test("a batch runs one file at a time in queue order and leaves the other slots to other files", (t) => {
-  const rows = queuedRows(5).map((r) => ({ ...r, status: "paused" }));
-  const { m } = manager(t, { saved: rows, settings: { maxActive: 3 } });
-  const started = recordStarts(m);
+test("a batch runs one file at a time in queue order and leaves the other slots to other files", async (t) => {
+  const ids = ["q1", "q2", "q3", "q4", "q5"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m } = manager(t, { saved: rowsFor(srv.base, ids, { status: "paused" }), settings: { maxActive: 3 } });
   // Picked in any order, the batch keeps the order the files had in the queue.
   const id = m.startBatch(["q3", "q1", "q2", "nope"]);
   assert.deepEqual(m.batchJobs(id).map((j) => [j.id, j.batchIndex]), [["q1", 1], ["q2", 2], ["q3", 3]]);
-  assert.deepEqual(started, ["q1"]);
   m.resume("q4");
   m.resume("q5");
-  assert.deepEqual(started, ["q1", "q4", "q5"]);
+  await Promise.all(["q1", "q4", "q5"].map((x) => srv.asked(at(x))));
+  await settle();
+  assert.deepEqual(askedFor(srv).sort(), ["q1", "q4", "q5"]);
+
   // A batch file can't be moved around in the line.
   m.move("q3", "q2");
-  assert.deepEqual(m.batchJobs(id).map((j) => j.id), ["q1", "q2", "q3"]);
+  assert.deepEqual(m.queue().map((j) => j.id), ["q2", "q3"]);
+
+  // The batch starts its next file once the one before it is saved.
+  srv.release(at("q1"));
+  await srv.asked(at("q2"));
+  assert.equal(statuses(m).q1, "done");
+  await settle();
+  assert.equal(statuses(m).q3, "queued");
+  assert.equal(srv.requested().includes(at("q3")), false);
+  srv.release(at("q2"));
+  await srv.asked(at("q3"));
+  assert.equal(statuses(m).q2, "done");
 });
 
-test("pause, resume, cancel and dismiss act on the whole batch", (t) => {
-  const rows = queuedRows(4).map((r) => ({ ...r, status: "paused" }));
-  const { m } = manager(t, { saved: rows, settings: { maxActive: 1 } });
-  m.start = () => {}; // keep everything waiting
+test("pause, resume, cancel and dismiss act on the whole batch", async (t) => {
+  const ids = ["q1", "q2", "q3", "q4"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m } = manager(t, { saved: rowsFor(srv.base, ids, { status: "paused" }), settings: { maxActive: 1 } });
   const id = m.startBatch(["q1", "q2", "q3"]);
+  await srv.asked(at("q1"));
+
   m.pauseBatch(id);
-  assert.deepEqual(m.batchJobs(id).map((j) => j.status), ["paused", "paused", "paused"]);
+  await until(m, (s) => s.q1 === "paused" && s.q2 === "paused" && s.q3 === "paused");
+
+  // The batch starts again from its first file.
   m.resumeBatch(id);
-  assert.deepEqual(m.queue().map((j) => j.id), ["q1", "q2", "q3"]);
+  await srv.asked(at("q1"), 2);
+  assert.deepEqual(m.queue().map((j) => j.id), ["q2", "q3"]);
+
   m.cancelBatch(id);
-  assert.deepEqual(m.batchJobs(id).map((j) => j.status), ["cancelled", "cancelled", "cancelled"]);
-  assert.equal(m.get("q4").status, "paused");
+  await until(m, (s) => s.q1 === "cancelled" && s.q2 === "cancelled" && s.q3 === "cancelled");
+  assert.equal(statuses(m).q4, "paused");
+  await settle();
+  assert.deepEqual(askedFor(srv), ["q1"]);
+
   m.dismissBatch(id);
   assert.deepEqual(m.batchJobs(id), []);
   assert.equal(m.list().find((d) => d.id === "q1").batch, null);
 });
 
-test("startBatch only takes waiting, paused and failed files", (t) => {
-  const rows = queuedRows(3);
+test("startBatch only takes waiting, paused and failed files", async (t) => {
+  const ids = ["q1", "q2", "q3"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const rows = rowsFor(srv.base, ids);
   rows[0].status = "done";
   rows[1].status = "cancelled";
   rows[2].status = "error";
   const { m } = manager(t, { saved: rows });
-  recordStarts(m);
   assert.throws(() => m.startBatch(["q1", "q2"]), /Pick waiting, paused or failed files/);
   const id = m.startBatch(["q1", "q2", "q3"]);
   assert.deepEqual(m.batchJobs(id).map((j) => j.id), ["q3"]);
+  await srv.asked(at("q3"));
 });
 
-test("a batch downloads real files one by one and reports what failed", async (t) => {
-  const { base } = await fileServer(t, { "/a.bin": { body: randomBytes(300 * 1024) }, "/c.bin": { body: randomBytes(200 * 1024) } });
-  const row = (id, file, order) => ({
-    id, title: file, filename: file, kind: "file", source: "web", ext: "bin", status: "paused", mode: "segmented",
-    streams: [{ role: "file", formatId: "", ext: "bin", protocol: "http", url: `${base}/${file}`, headers: {}, size: 0, path: "", segments: null, index: 0 }],
-    downloaded: 0, expected: 0, created: order, order,
-  });
-  const { m } = manager(t, { saved: [row("a", "a.bin", 1), row("b", "missing.bin", 2), row("c", "c.bin", 3)], settings: { maxActive: 3 } });
-  // Each file starts only when nothing else is running.
-  const start = m.start.bind(m);
-  const started = [];
-  const busyAtStart = [];
-  m.start = (j) => {
-    started.push(j.id);
-    busyAtStart.push(m.activeCount());
-    start(j);
-  };
-  let ended = once(m, "batch-finished");
-  const id = m.startBatch(["a", "b", "c"]);
-  const [summary] = await ended;
-  assert.deepEqual(summary, { id, count: 3, saved: 2, failed: 1 });
-  assert.deepEqual(started, ["a", "b", "c"]);
-  assert.deepEqual(busyAtStart, [0, 0, 0]);
-  assert.deepEqual(m.batchJobs(id).map((j) => j.status), ["done", "error", "done"]);
+test("a batch with a failing file saves the others one by one and retry runs only the failed file", async (t) => {
+  const files = filesFor(["a", "c"], { hold: true });
+  const srv = await fileServer(t, files);
+  const { m, values } = manager(t, { saved: rowsFor(srv.base, ["a", "missing", "c"], { status: "paused" }), settings: { maxActive: 3 } });
+  let ended = once(m, "batch-finished", { signal: AbortSignal.timeout(5000) });
+  const id = m.startBatch(["a", "missing", "c"]);
+  await srv.asked(at("a"));
+  await settle();
+  assert.deepEqual(askedFor(srv), ["a"]);
 
-  // Retry failed runs only the failed file again.
-  ended = once(m, "batch-finished");
+  srv.release(at("a"));
+  await srv.asked(at("missing"));
+  assert.equal(statuses(m).a, "done");
+  assert.equal(statuses(m).c, "queued");
+  await srv.asked(at("c"));
+  assert.equal(statuses(m).missing, "error");
+  srv.release(at("c"));
+  assert.deepEqual(await ended, [{ id, count: 3, saved: 2, failed: 1 }]);
+  assert.deepEqual(["a", "missing", "c"].map((x) => statuses(m)[x]), ["done", "error", "done"]);
+  const folder = path.join(values.downloadDir, "Downloads");
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["a.bin", "c.bin"]);
+  for (const x of ["a", "c"]) assert.ok(fs.readFileSync(path.join(folder, `${x}.bin`)).equals(files[at(x)].body));
+
+  const before = srv.log.length;
+  ended = once(m, "batch-finished", { signal: AbortSignal.timeout(5000) });
   m.retryBatch(id);
-  await ended;
-  assert.deepEqual(started, ["a", "b", "c", "b"]);
+  assert.deepEqual(await ended, [{ id, count: 3, saved: 2, failed: 1 }]);
+  assert.deepEqual(srv.log.slice(before).map((r) => r.path), [at("missing")]);
 });
 
-test("an all together batch runs as many files at once as the setting allows", (t) => {
-  const rows = queuedRows(5).map((r) => ({ ...r, status: "paused" }));
-  const { m } = manager(t, { saved: rows, settings: { maxActive: 3 } });
-  const started = recordStarts(m);
+test("an all together batch runs as many files at once as the setting allows", async (t) => {
+  const ids = ["q1", "q2", "q3", "q4", "q5"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m } = manager(t, { saved: rowsFor(srv.base, ids, { status: "paused" }), settings: { maxActive: 3 } });
   const id = m.startBatch(["q1", "q2", "q3", "q4"], "all");
-  assert.deepEqual(started, ["q1", "q2", "q3"]);
+  await Promise.all(["q1", "q2", "q3"].map((x) => srv.asked(at(x))));
+  await settle();
+  assert.deepEqual(askedFor(srv).sort(), ["q1", "q2", "q3"]);
   assert.equal(m.list().find((d) => d.id === "q1").batchMode, "all");
+
+  srv.release(at("q1"));
+  await srv.asked(at("q4"));
   m.dismissBatch(id);
   assert.equal(m.list().find((d) => d.id === "q1").batchMode, null);
 });
 
-test("commitBatch adds drafts as one batch in the given order before any of them starts", (t) => {
+test("commitBatch adds drafts as one batch in the given order and starts only its first file", async (t) => {
+  const ids = ["c", "a", "b"];
+  const srv = await fileServer(t, filesFor(ids));
   const { m, dataDir } = manager(t, { settings: { maxActive: 3 } });
-  const draft = (id) => ({ id, title: `${id}.bin`, filename: `${id}.bin`, kind: "file", source: "web", ext: "bin", status: "queued", mode: "segmented", streams: [], downloaded: 0, expected: 10, created: Date.now(), cookies: "sid=1" });
-  const started = recordStarts(m);
-  const { batch, downloads } = m.commitBatch([draft("c"), draft("a"), draft("b")], { dir: "" }, "one");
-  assert.deepEqual(downloads.map((d) => [d.id, d.batchIndex]), [["c", 1], ["a", 2], ["b", 3]]);
-  assert.deepEqual(started, ["c"]);
-  assert.deepEqual(m.batchJobs(batch).map((j) => j.id), ["c", "a", "b"]);
+  const drafts = [];
+  for (const x of ids) drafts.push(await m.draftFile({ url: `${srv.base}${at(x)}`, cookies: "sid=1" }));
+  for (const x of ids) srv.hold(at(x));
+  const before = srv.log.length;
+
+  const { batch, downloads } = m.commitBatch(drafts, { dir: "" }, "one");
+  assert.deepEqual(downloads.map((d) => [d.title, d.batchIndex]), [["c.bin", 1], ["a.bin", 2], ["b.bin", 3]]);
+  assert.deepEqual(m.batchJobs(batch).map((j) => j.title), ["c.bin", "a.bin", "b.bin"]);
+  await srv.asked(at("c"), 2);
+  await settle();
+  assert.deepEqual(srv.log.slice(before).map((r) => r.path), [at("c")]);
+
   m.save();
   assert.doesNotMatch(fs.readFileSync(path.join(dataDir, "downloads.json"), "utf8"), /sid=1/);
   assert.throws(() => m.commitBatch([]), /nothing to download/);
+});
+
+// -------------------------------------------------------------------- the schedule
+
+// Saved downloads that wait for the schedule, in the order of their ids unless `extra` says otherwise.
+const scheduledRows = (base, ids, extra = {}) =>
+  rowsFor(base, ids, { status: "scheduled", onSchedule: true, ...extra }).map((r, k) => ({ order: k + 1, ...r }));
+const view = (m, id) => m.list().find((d) => d.id === id);
+
+test("a download added to the schedule waits, alone or as a batch, while others start as usual", async (t) => {
+  const srv = await fileServer(t, filesFor(["a", "b", "c", "d"]));
+  const { m, dataDir } = manager(t, { settings: { maxActive: 3 } });
+  const draft = (x) => m.draftFile({ url: `${srv.base}${at(x)}` });
+  const [a, b, c, d] = [await draft("a"), await draft("b"), await draft("c"), await draft("d")];
+  const before = srv.log.length;
+
+  const one = m.commit(a, { schedule: true });
+  const { downloads } = m.commitBatch([b, c], { dir: "", schedule: true }, "one");
+  await settle();
+  assert.deepEqual([one, ...downloads].map((x) => [x.status, x.scheduled]), [["scheduled", true], ["scheduled", true], ["scheduled", true]]);
+  assert.equal(srv.log.length, before, "no scheduled file asked the server for anything");
+  assert.deepEqual(savedRows(dataDir).map((r) => [r.status, r.onSchedule]), [["scheduled", true], ["scheduled", true], ["scheduled", true]]);
+
+  const plain = m.commit(d);
+  assert.deepEqual([plain.status, plain.scheduled], ["downloading", false]);
+  await srv.asked(at("d"), 2);
+  assert.deepEqual([...new Set(srv.log.slice(before).map((r) => r.path))], [at("d")]);
+});
+
+test("releaseScheduled queues the scheduled files in their order and starts as many as the setting allows", async (t) => {
+  const ids = ["a", "b", "c"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const rows = scheduledRows(srv.base, ids);
+  [3, 1, 2].forEach((order, k) => (rows[k].order = order));
+  const { m, dataDir } = manager(t, { saved: rows, settings: { maxActive: 2 } });
+  m.schedule();
+  await settle();
+  assert.deepEqual(askedFor(srv), [], "the line has no scheduled files");
+
+  assert.deepEqual(m.releaseScheduled(), ["b", "c", "a"]);
+  await Promise.all(["b", "c"].map((x) => srv.asked(at(x))));
+  await settle();
+  assert.deepEqual(askedFor(srv).sort(), ["b", "c"]);
+  assert.deepEqual(statuses(m), { a: "queued", b: "downloading", c: "downloading" });
+  assert.equal(view(m, "a").scheduled, true, "a waiting file stays on the schedule");
+  assert.deepEqual(m.releaseScheduled(), []);
+  assert.deepEqual(m.pendingScheduled().map((j) => j.id).sort(), ids);
+
+  const saved = savedNames(m, 3);
+  for (const id of ids) srv.release(at(id));
+  await saved;
+  assert.deepEqual(m.pendingScheduled(), []);
+  assert.ok(m.list().every((d) => d.status === "done" && !d.scheduled));
+  m.save();
+  assert.ok(savedRows(dataDir).every((r) => !("onSchedule" in r)));
+});
+
+test("a scheduled file that fails leaves the schedule", async (t) => {
+  const srv = await fileServer(t, {});
+  const { m } = manager(t, { saved: scheduledRows(srv.base, ["gone"]) });
+  m.releaseScheduled();
+  await until(m, (s) => s.gone === "error");
+  assert.equal(view(m, "gone").scheduled, false);
+  assert.deepEqual(m.pendingScheduled(), []);
+});
+
+test("parkScheduled(true) sends waiting and running files back to waiting for the next start", async (t) => {
+  const ids = ["a", "b"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m, dataDir } = manager(t, { saved: scheduledRows(srv.base, ids), settings: { maxActive: 1 } });
+  m.releaseScheduled();
+  await srv.asked(at("a"));
+  assert.deepEqual(statuses(m), { a: "downloading", b: "queued" });
+
+  m.parkScheduled(true);
+  assert.equal(statuses(m).b, "scheduled");
+  await until(m, (s) => s.a === "scheduled");
+  m.parkScheduled(true);
+  assert.deepEqual(statuses(m), { a: "scheduled", b: "scheduled" });
+  assert.ok(m.list().every((d) => d.scheduled));
+  m.save();
+  assert.deepEqual(savedRows(dataDir).map((r) => [r.status, r.onSchedule]), [["scheduled", true], ["scheduled", true]]);
+  await settle();
+  assert.deepEqual(askedFor(srv), ["a"], "stopping starts nothing");
+
+  assert.deepEqual(m.releaseScheduled(), ["a", "b"]);
+  await srv.asked(at("a"), 2);
+});
+
+test("a scheduled download that is stopped keeps its progress and part file, and the next start goes on from there", async (t) => {
+  const body = randomBytes(200 * 1024);
+  const srv = await fileServer(t, { "/a.bin": { body } }, { rate: { "127.0.0.1": 100 * 1024 } });
+  const { m } = manager(t, { saved: scheduledRows(srv.base, ["a"]) });
+  m.releaseScheduled();
+  await until(m, () => view(m, "a").progress > 0);
+  m.parkScheduled(true);
+  await until(m, (s) => s.a === "scheduled");
+
+  const [stream] = m.get("a").streams;
+  const stopped = stream.segments[0].pos;
+  assert.ok(stopped > 0 && stopped < body.length, `stopped at ${stopped} of ${body.length}`);
+  assert.ok(view(m, "a").progress > 0 && view(m, "a").progress < 1);
+  assert.ok(fs.existsSync(stream.path), "the part file stays");
+
+  const before = srv.log.length;
+  const finished = once(m, "finished", { signal: AbortSignal.timeout(10000) });
+  m.releaseScheduled();
+  const [done] = await finished;
+  assert.equal(srv.log[before].range, `bytes=${stopped}-${body.length - 1}`);
+  assert.ok(fs.readFileSync(done.filepath).equals(body));
+  assert.equal(done.scheduled, false);
+});
+
+test("parkScheduled(false) pauses waiting and running files and takes them off the schedule", async (t) => {
+  const ids = ["a", "b"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m, dataDir } = manager(t, { saved: scheduledRows(srv.base, ids), settings: { maxActive: 1 } });
+  m.releaseScheduled();
+  await srv.asked(at("a"));
+
+  m.parkScheduled(false);
+  assert.equal(statuses(m).b, "paused");
+  await until(m, (s) => s.a === "paused");
+  assert.deepEqual(m.pendingScheduled(), []);
+  assert.ok(m.list().every((d) => !d.scheduled));
+  m.save();
+  assert.ok(savedRows(dataDir).every((r) => !("onSchedule" in r)));
+
+  assert.deepEqual(m.releaseScheduled(), []);
+  await settle();
+  assert.deepEqual(askedFor(srv), ["a"]);
+});
+
+test("parkScheduled(false) also pauses files that a restart put back to waiting for the start", async (t) => {
+  const { m } = manager(t, { saved: scheduledRows("http://127.0.0.1:9/", ["a", "b"]) });
+  m.parkScheduled(false);
+  assert.deepEqual(statuses(m), { a: "paused", b: "paused" });
+  assert.deepEqual(m.pendingScheduled(), []);
+});
+
+test("pause, Start now and cancel take a scheduled file off the schedule", async (t) => {
+  const ids = ["p", "s", "x", "r", "q"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const { m } = manager(t, { saved: scheduledRows(srv.base, ids), settings: { maxActive: 4 } });
+  m.pause("p");
+  m.cancel("x");
+  m.resume("s");
+  await srv.asked(at("s"));
+  assert.deepEqual(statuses(m), { p: "paused", s: "downloading", x: "cancelled", r: "scheduled", q: "scheduled" });
+  assert.deepEqual(m.pendingScheduled().map((j) => j.id), ["r", "q"]);
+  assert.deepEqual(m.releaseScheduled(), ["r", "q"]);
+  await Promise.all(["r", "q"].map((x) => srv.asked(at(x))));
+
+  // A pause by hand ends as paused even when the stop time got to the file first.
+  m.pause("r");
+  m.parkScheduled(true);
+  m.pause("q");
+  await until(m, (s) => s.r === "paused" && s.q === "paused");
+  assert.ok(m.list().every((d) => !d.scheduled));
+  assert.deepEqual(m.releaseScheduled(), []);
+});
+
+test("quitting in the middle of a scheduled run leaves the files waiting for the next start", async (t) => {
+  const ids = ["a", "b"];
+  const srv = await fileServer(t, filesFor(ids, { hold: true }));
+  const before = manager(t, { saved: scheduledRows(srv.base, ids), settings: { maxActive: 1 } });
+  before.m.releaseScheduled();
+  await srv.asked(at("a"));
+  await before.m.shutdown({ resume: true });
+  assert.deepEqual(statuses(before.m), { a: "scheduled", b: "queued" });
+
+  const { m } = manager(t, { root: before.root, settings: { maxActive: 1 } });
+  assert.deepEqual(statuses(m), { a: "scheduled", b: "scheduled" });
+  m.schedule();
+  await settle();
+  assert.deepEqual(askedFor(srv), ["a"], "Downy starting again outside the schedule starts nothing");
+  assert.deepEqual(m.releaseScheduled(), ["a", "b"]);
+  await srv.asked(at("a"), 2);
+});
+
+// main.js destroys the tray once shutdown() returns. An "update" after that reaches updateTray, which throws, and
+// Electron answers an uncaught error in the main process with a dialog nobody closes, so Downy never exits.
+test("a download that stops for the quit sends no update after shutdown", async (t) => {
+  const srv = await fileServer(t, filesFor(["a"], { hold: true }));
+  const { m } = manager(t, { saved: scheduledRows(srv.base, ["a"]) });
+  m.releaseScheduled();
+  await srv.asked(at("a"));
+  await m.shutdown();
+  assert.equal(statuses(m).a, "scheduled");
+
+  const updates = [];
+  m.on("update", (list) => updates.push(list));
+  await new Promise((resolve) => setTimeout(resolve, 400)); // changed() waits 150 ms before it emits
+  assert.deepEqual(updates, []);
+});
+
+test("saved scheduled files stay scheduled and saved waiting or running ones on the schedule go back to it", async (t) => {
+  const ids = ["w", "i", "q", "r"];
+  const srv = await fileServer(t, filesFor(ids));
+  const rows = rowsFor(srv.base, ids);
+  Object.assign(rows[0], { status: "queued", onSchedule: true });
+  Object.assign(rows[1], { status: "downloading", onSchedule: true });
+  rows[3].status = "downloading";
+  const { m } = manager(t, { saved: rows });
+  assert.deepEqual(statuses(m), { w: "scheduled", i: "scheduled", q: "queued", r: "paused" });
+  const saved = savedNames(m, 1);
+  m.schedule();
+  assert.deepEqual(await saved, ["q.bin"]);
+  await settle();
+  assert.deepEqual(askedFor(srv), ["q"]);
+});
+
+test("pause all, resume all, move and one by one batches leave scheduled files alone", async (t) => {
+  const srv = await fileServer(t, filesFor(["s", "p", "q"], { hold: true }));
+  const rows = rowsFor(srv.base, ["s", "p", "q"]);
+  Object.assign(rows[0], { status: "scheduled", onSchedule: true });
+  rows[1].status = "paused";
+  const { m } = manager(t, { saved: rows, settings: { maxActive: 3 } });
+  m.pauseAll();
+  assert.deepEqual(statuses(m), { s: "scheduled", p: "paused", q: "paused" });
+  m.resumeAll();
+  await Promise.all(["p", "q"].map((x) => srv.asked(at(x))));
+  m.move("s", "q");
+  assert.throws(() => m.startBatch(["s"]), /Pick waiting, paused or failed files/);
+  await settle();
+  assert.deepEqual(statuses(m), { s: "scheduled", p: "downloading", q: "downloading" });
+  assert.deepEqual(m.list().filter((d) => d.scheduled).map((d) => d.id), ["s"]);
+  assert.deepEqual(askedFor(srv).sort(), ["p", "q"]);
+});
+
+test("a batch is not reported finished while one of its files waits for the schedule", async (t) => {
+  const srv = await fileServer(t, filesFor(["a", "b"]));
+  const rows = rowsFor(srv.base, ["a", "b"]).map((r, k) => ({ ...r, order: k + 1, batch: "x", batchIndex: k + 1, batchAt: 1, batchMode: "one" }));
+  Object.assign(rows[1], { status: "scheduled", onSchedule: true });
+  const { m } = manager(t, { saved: rows });
+  const ended = [];
+  m.on("batch-finished", (e) => ended.push(e));
+  const saved = savedNames(m, 1);
+  m.schedule();
+  await saved;
+  await settle();
+  assert.deepEqual(ended, []);
+
+  const finished = once(m, "batch-finished", { signal: AbortSignal.timeout(5000) });
+  m.releaseScheduled();
+  assert.deepEqual(await finished, [{ id: "x", count: 2, saved: 2, failed: 0 }]);
 });

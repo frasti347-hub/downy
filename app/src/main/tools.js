@@ -1,7 +1,6 @@
 // Finds yt-dlp, ffmpeg and a JavaScript runtime on this PC.
 const fs = require("fs");
 const path = require("path");
-const { execFileSync } = require("child_process");
 
 const cache = new Map(); // name -> { path, at }
 const MISS_TTL = 60 * 1000; // a missing tool is looked for again after a minute
@@ -86,14 +85,4 @@ function status() {
   };
 }
 
-function ytdlpVersion() {
-  const bin = find("yt-dlp");
-  if (!bin) return null;
-  try {
-    return execFileSync(bin, ["--version"], { windowsHide: true, encoding: "utf8", timeout: 15000 }).trim();
-  } catch {
-    return null;
-  }
-}
-
-module.exports = { find, resetCache, jsRuntimeArgs, status, ytdlpVersion };
+module.exports = { find, resetCache, jsRuntimeArgs, status };

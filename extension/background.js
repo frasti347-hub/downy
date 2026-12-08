@@ -97,6 +97,8 @@ async function handle(msg) {
     case "resume": return call("/api/resume", { id: msg.id });
     case "open": return call("/api/open", { id: msg.id, select: msg.select !== false });
     case "manager": return call("/api/show", { id: msg.id || "" });
+    case "playlist": return call("/api/playlist", { url: msg.url });
+    case "grab": return grab(msg.tabId);
   }
   throw new Error("Unknown request");
 }
@@ -143,6 +145,49 @@ const SHARED_HOSTS = [
   "firebaseapp.com", "blogspot.com", "wordpress.com", "amazonaws.com", "cloudfront.net",
   "azurewebsites.net", "workers.dev", "glitch.me", "repl.co", "onrender.com", "fly.dev", "appspot.com",
 ];
+
+// ------------------------------------------------------- Link grabber
+
+// Runs inside the page, in every frame. Returns the links that end in a file name, like
+// /files/setup.exe, plus the sources of video and audio elements. Downy sorts them by type.
+function collectLinks() {
+  const fileLike = /\.[a-z0-9]*[a-z][a-z0-9]*$/i;
+  const pageLike = /\.(s?html?|xhtml|php|aspx?|jsp|cgi|pl|cfm)$/i;
+  const out = [];
+  const add = (url, text) => {
+    try {
+      const u = new URL(String(url), location.href);
+      if (/^https?:$/.test(u.protocol) && fileLike.test(u.pathname) && !pageLike.test(u.pathname)) {
+        out.push({ url: u.href, text: String(text || "").trim().slice(0, 200) });
+      }
+    } catch {}
+  };
+  for (const a of document.querySelectorAll("a[href]")) add(a.href, a.textContent || a.title || a.getAttribute("download"));
+  for (const m of document.querySelectorAll("video[src], audio[src], video source[src], audio source[src]")) add(m.src, "");
+  return out.slice(0, 2000);
+}
+
+// Sends the links of a tab to Downy, which opens its picker. Each site the links point at gets its
+// cookies, so files behind a sign-in work. Frames Chrome won't open are skipped.
+async function grab(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!/^https?:/i.test(tab.url || "")) throw new Error("Downy can only grab links from web pages.");
+  let frames;
+  try {
+    frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: collectLinks });
+  } catch {
+    frames = await chrome.scripting.executeScript({ target: { tabId }, func: collectLinks });
+  }
+  const links = frames.flatMap((f) => f.result || []);
+  if (!links.length) throw new Error("This page has no links to files.");
+  const origins = [...new Set(links.map((l) => new URL(l.url).origin))].slice(0, 50);
+  const cookies = {};
+  for (const origin of origins) {
+    const header = await cookieHeader(origin + "/");
+    if (header) cookies[origin] = header;
+  }
+  return call("/api/grab", { page: { url: tab.url, title: tab.title || "" }, links, cookies, userAgent: navigator.userAgent });
+}
 
 // ------------------------------------------------------- Chrome downloads
 

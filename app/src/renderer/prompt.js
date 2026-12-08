@@ -14,6 +14,13 @@ const formats = {}; // request id -> the format picked on a video's row
 const seen = new Set(); // rows already shown, so only new arrivals light up
 let newest = null; // the request that arrived last while the window was open
 let drag = null;
+let clip = null; // the time range of a single video, once the app has accepted it
+let clipTargets = null; // where the clip would be saved and what it would be called, per format
+let clipSizes = null; // the estimated size of the clip, per format
+let clipRun = Promise.resolve(); // the latest check of the range
+let clipSeq = 0;
+let subsFor = null; // request id whose subtitle checkboxes are shown
+let subsPick = new Set(); // ticked subtitle track ids for a single video
 
 function size(n) {
   if (!n) return "";
@@ -37,15 +44,6 @@ function el(tag, cls, text) {
 function splitExt(name) {
   const m = /^(.*?)(\.[a-z0-9]{1,8})?$/i.exec(name);
   return [m[1], m[2] || ""];
-}
-
-// 1458 -> "24:18", 3725 -> "1:02:05"
-function clock(s) {
-  s = Math.round(s);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = String(s % 60).padStart(2, "0");
-  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
 // Keeps the start and the end of a long name, where files in a batch differ: "Detroit_Become…part01.rar".
@@ -75,7 +73,7 @@ const tileName = (o) => (o.kind !== "video" ? o.folder || o.kind.toUpperCase() :
 
 function applySingle() {
   const e = single();
-  const t = e.targets[optionId];
+  const t = (clipTargets || e.targets)[optionId];
   if (!dirEdited) dir = t.dir;
   if (e.kind === "file") {
     // Files keep their extension in the box, so it can be changed too.
@@ -87,8 +85,45 @@ function applySingle() {
     $("ext").textContent = ext;
   }
   $("sub").textContent = [e.site, e.kind === "file" ? size(e.size) : ""].filter(Boolean).join(", ");
-  for (const b of $("tiles").children) b.setAttribute("aria-checked", String(b.dataset.id === optionId));
+  for (const b of $("tiles").children) {
+    b.setAttribute("aria-checked", String(b.dataset.id === optionId));
+    b.lastChild.textContent = clipSizes ? size(clipSizes[b.dataset.id]) : optionOf(e, b.dataset.id)?.sizeText || "";
+  }
+  const opt = optionOf(e, optionId);
+  $("subs").hidden = e.kind !== "video" || opt?.kind !== "video" || !e.subtitles?.length;
   showDir();
+}
+
+function paintSubs(e) {
+  const names = (e.subtitles || []).filter((t) => subsPick.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
+  $("subsLabel").replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
+}
+
+function renderSubs(e) {
+  if (subsFor === e.id) return;
+  subsFor = e.id;
+  subsPick = new Set(e.subtitlePick || []);
+  const rows = [];
+  let autoShown = false;
+  for (const t of e.subtitles || []) {
+    if (t.auto && !autoShown) {
+      autoShown = true;
+      rows.push(el("div", "subs-group", "Auto-generated"));
+    }
+    const row = el("label", "subs-item");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = subsPick.has(t.id);
+    cb.onchange = () => {
+      if (cb.checked) subsPick.add(t.id);
+      else subsPick.delete(t.id);
+      paintSubs(e);
+    };
+    row.append(cb, el("span", "", t.name));
+    rows.push(row);
+  }
+  $("subsList").replaceChildren(...rows);
+  paintSubs(e);
 }
 
 function renderSingle() {
@@ -105,7 +140,8 @@ function renderSingle() {
   paintIcons(tileIcon.parentElement);
   $("tileText").textContent = e.kind === "file" ? (e.ext || "").toUpperCase().slice(0, 5) : "";
   $("dur").hidden = !e.duration;
-  $("dur").textContent = e.duration ? clock(e.duration) : "";
+  $("dur").textContent = e.duration ? formatTime(e.duration) : "";
+  $("trim").hidden = e.kind !== "video";
   const tiles = $("tiles");
   tiles.hidden = e.kind !== "video";
   if (e.kind === "video" && !tiles.children.length) {
@@ -127,6 +163,20 @@ function renderSingle() {
     }));
   }
   applySingle();
+  paintDup(e);
+  if (e.kind === "video") renderSubs(e);
+  $("choose").hidden = !e.zip;
+  showPicked();
+}
+
+// Says so when Downy already has this link, video or file, with a button to it. The download still works.
+function paintDup(e) {
+  const note = dupeNote(e.dupes);
+  $("dup").hidden = !note;
+  if (!note) return;
+  $("dupText").textContent = note;
+  $("dupShow").textContent = dupeAction(e.dupes);
+  $("dupShow").onclick = () => downy.promptReveal(e.dupes[0].id);
 }
 
 // Left and right arrows move along the format tiles, like a radio group.
@@ -151,6 +201,76 @@ function toggleRename() {
     nameEdited = false;
     applySingle();
   }
+}
+
+// Opens the trimmer over the whole video. Closing it goes back to the whole video.
+function toggleTrim() {
+  const row = $("clipRow");
+  row.hidden = !row.hidden;
+  $("trim").setAttribute("aria-expanded", String(!row.hidden));
+  $("trim").textContent = row.hidden ? "Trim" : "Cancel trim";
+  if (!row.hidden) {
+    const e = single();
+    const t = trimmer({ duration: e.duration, storyboard: e.storyboard, onChange: checkClip, screen: $("screen") });
+    row.replaceChildren(t.el);
+    row.querySelector(".trim-handle")?.focus();
+    return;
+  }
+  row.replaceChildren();
+  clipSeq++; // an answer still on its way no longer counts
+  clipRun = Promise.resolve();
+  clip = clipTargets = clipSizes = null;
+  $("go").disabled = false;
+  $("schedule").disabled = false;
+  showError("");
+  applySingle();
+}
+
+// Asks the app whether the range is usable, and for the names and sizes it gives. The app has the one parser.
+function checkClip(range) {
+  const seq = ++clipSeq;
+  clipRun = (async () => {
+    const res = await downy.promptClip(range);
+    showClip(seq, res.ok ? res.data : { error: res.error });
+  })();
+}
+
+function showClip(seq, r) {
+  if (seq !== clipSeq) return;
+  const bad = !!r.error;
+  clip = bad ? null : r.clip;
+  clipTargets = bad ? null : r.targets;
+  clipSizes = bad ? null : r.sizes;
+  $("go").disabled = bad;
+  $("schedule").disabled = bad;
+  showError(bad ? r.error : "");
+  applySingle();
+}
+
+// A ZIP on a server that sends parts of files can be downloaded in part: only the files picked
+// in the tree. Closing the tree goes back to the whole archive, like "Keep the name" does.
+let tree = null;
+
+function toggleFiles() {
+  const box = $("zipBox");
+  box.hidden = !box.hidden;
+  if (!box.hidden && !tree) {
+    tree = fileTree(single().zip, { size, onChange: showPicked });
+    box.append(tree.el);
+  }
+  $("choose").textContent = box.hidden ? "Choose files" : "Keep all files";
+  $("choose").setAttribute("aria-expanded", String(!box.hidden));
+  if (!box.hidden && !$("nameRow").hidden) toggleRename();
+  $("rename").hidden = !box.hidden;
+  showPicked();
+}
+
+// The entries picked in the tree, or null for the whole file.
+const pickedFiles = () => (tree && !isGroup() && !$("zipBox").hidden && !tree.all() ? tree.picked() : null);
+
+function showPicked() {
+  const n = pickedFiles()?.length;
+  $("goText").textContent = n == null ? "Download" : n ? `Download ${n} ${n === 1 ? "file" : "files"}` : "Pick files to download";
 }
 
 // ------------------------------------------------- several downloads, or a batch
@@ -229,6 +349,10 @@ function renderRows(entries) {
     const nm = el("span", "nm");
     const where = el("span");
     if (e.id === newest) where.append(el("span", "just", "Just added"), ", ");
+    if (e.dupes?.length) {
+      where.append(el("span", "have", "Already downloaded"), ", ");
+      where.title = dupeNote(e.dupes);
+    }
     where.append(e.site);
     nm.append(el("b", "", e.kind === "file" ? middle(e.title) : e.title), where);
     nm.title = e.title;
@@ -344,21 +468,51 @@ function update(next) {
   }
 }
 
-async function submit() {
+function formatScheduleStart(s) {
+  if (!s) return "";
+  let ts = s.next;
+  if (!Number.isFinite(ts) && typeof s.start === "string") {
+    const [h, m] = s.start.split(":").map(Number);
+    const d = new Date();
+    d.setHours(h || 0, m || 0, 0, 0);
+    ts = d.getTime();
+  }
+  return Number.isFinite(ts) ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+}
+
+function applyScheduleLabel(s) {
+  const time = formatScheduleStart(s);
+  const label = time ? `Add to the schedule. Starts at ${time}` : "Add to the schedule";
+  $("schedule").title = label;
+  $("schedule").setAttribute("aria-label", label);
+}
+
+async function submit(schedule = false) {
+  await clipRun;
   const go = $("go");
+  const sched = $("schedule");
+  if (go.disabled) return;
+  const files = pickedFiles();
+  if (files && !files.length) return showError("Pick at least one file");
   go.disabled = true;
+  sched.disabled = true;
   showError("");
+  const e = single();
+  const opt = optionOf(e, optionId);
+  const subtitles = !isGroup() && e?.kind === "video" && opt?.kind === "video" && e.subtitles?.length ? [...subsPick] : undefined;
   const choice = isGroup()
-    ? { order, formats, mode, dir: dirEdited ? dir : "" }
-    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "" };
+    ? { order, formats, mode, dir: dirEdited ? dir : "", schedule }
+    : { optionId, dir: dirEdited ? dir : "", name: nameEdited && $("name").value.trim() ? $("name").value.trim() : "", clip, files, subtitles, schedule };
   const res = await downy.promptSubmit(choice);
   if (!res.ok) {
     go.disabled = false;
+    sched.disabled = false;
     showError(res.error);
   }
 }
 
 async function startBatch() {
+  if (!$("clipRow").hidden) toggleTrim(); // a batch is not trimmed
   const res = await downy.promptBatch();
   if (!res.ok) return showError(res.error);
   update(res.data);
@@ -377,9 +531,15 @@ function fit() {
   downy.onSettings(({ theme }) => { document.documentElement.dataset.theme = theme; });
   update(res.data);
   downy.onPrompt(update);
+  downy.onSchedule(applyScheduleLabel);
+  downy.getSchedule().then((r) => {
+    if (r.ok && r.data) applyScheduleLabel(r.data);
+  });
 
   $("name").addEventListener("input", () => (nameEdited = true));
   $("rename").onclick = toggleRename;
+  $("trim").onclick = toggleTrim;
+  $("choose").onclick = toggleFiles;
   $("change").onclick = async () => {
     const r = await downy.promptChooseFolder(dir || view.dir || view.root);
     if (r.ok && r.data) {
@@ -396,8 +556,9 @@ function fit() {
   }
   $("card").addEventListener("submit", (e) => {
     e.preventDefault();
-    submit();
+    submit(false);
   });
+  $("schedule").onclick = () => submit(true);
   $("startBatch").onclick = startBatch;
   $("cancel").onclick = () => downy.promptCancel();
   $("close").onclick = () => downy.promptCancel();
@@ -407,7 +568,7 @@ function fit() {
     // Enter downloads when nothing else has the focus, as it did when the name box had it.
     if (e.key === "Enter" && (e.target === document.body || e.target === $("card")) && !$("go").disabled) {
       e.preventDefault();
-      submit();
+      submit(false);
     }
   });
   // A dropped link or file must not open in the window.

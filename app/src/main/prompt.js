@@ -5,9 +5,13 @@
 // The extension follows each request by its id until it is started or cancelled.
 const path = require("path");
 const crypto = require("crypto");
-const { app, BrowserWindow, screen, ipcMain, dialog } = require("electron");
-const { buildOptions, publicOptions } = require("./formats");
+const { BrowserWindow, screen, ipcMain, dialog } = require("electron");
+const { buildOptions, publicOptions, storyboard } = require("./formats");
+const { parseClip } = require("./clip");
+const { readZip, zipView, chooseEntries } = require("./zip");
+const subtitles = require("./subtitles");
 const { fromApp } = require("./guard");
+const { testVar } = require("./dev");
 
 const WIDTH = 540;
 const KEEP = 10 * 60 * 1000; // answered requests are forgotten after this
@@ -24,8 +28,9 @@ function siteOf(url) {
 // and after "Start a batch" every download Downy catches joins it, from any site.
 // Each download keeps its own request id, so the extension can follow it.
 class Prompts {
-  constructor({ manager, cache, icon, onStart, settings }) {
+  constructor({ manager, cache, icon, onStart, settings, reveal }) {
     this.manager = manager;
+    this.reveal = reveal;
     this.cache = cache;
     this.icon = icon;
     this.onStart = onStart;
@@ -64,14 +69,22 @@ class Prompts {
       return this.view(box);
     });
     handle("prompt:remove", (box, id) => this.leaveOut(box, String(id)));
+    handle("prompt:clip", (box, raw) => this.clipView(box, raw));
     handle("prompt:submit", (box, choice) => this.submit(box, choice && typeof choice === "object" ? choice : {}));
     handle("prompt:cancel", (box) => box.win.close());
+    // "Show file" on the note about a download Downy already has.
+    handle("prompt:reveal", (_box, id) => this.reveal?.(String(id)));
     ipcMain.on("prompt:size", (e, height) => {
       if (!fromApp(e)) return;
       const box = this.boxOf(e.sender);
       const h = Math.round(Number(height));
       if (box && h > 0) box.win.setContentSize(WIDTH, Math.min(h, 720));
     });
+  }
+
+  // What the window says about downloads Downy already has of the same link, video or file.
+  dupes(spec) {
+    return this.settings?.get().warnDuplicates === false ? [] : this.manager.duplicates(spec);
   }
 
   boxOf(sender) {
@@ -85,23 +98,47 @@ class Prompts {
     if (!options.some((o) => o.id === optionId)) throw new Error("That format is not available for this video");
     const targets = {};
     for (const o of options) targets[o.id] = this.manager.target(await this.manager.draftVideo(url, o.id));
+    const list = subtitles.tracks(info);
     return this.open({
       kind: "video", url, site: siteOf(url),
       view: {
-        kind: "video", title: info.title || url, thumbnail: info.thumbnail || "", site: siteOf(url), duration: info.duration || 0,
+        kind: "video", title: info.title || url, thumbnail: info.thumbnail || "", site: siteOf(url), duration: info.duration || 0, storyboard: storyboard(info),
         options: publicOptions(options), optionId, targets,
+        subtitles: subtitles.publicTracks(list),
+        subtitlePick: subtitles.preselect(list, this.settings?.get().subtitleLangs),
+        dupes: this.dupes({ url }),
       },
     });
   }
 
+  // What a time range changes in the window of one video: the file name and the size of each format.
+  // Throws the reason when the range is not usable.
+  async clipView(box, raw) {
+    const item = box.entries[0];
+    if (box.entries.length !== 1 || box.collecting || item.kind !== "video") throw new Error("Only a single video can be trimmed");
+    const { info } = await this.cache.get(item.url);
+    const clip = parseClip(raw, info.duration || 0);
+    const targets = {};
+    const sizes = {};
+    for (const o of item.view.options) {
+      const draft = await this.manager.draftVideo(item.url, o.id, clip);
+      targets[o.id] = this.manager.target(draft);
+      sizes[o.id] = draft.expected;
+    }
+    return { clip, targets, sizes };
+  }
+
   // A Chrome download. The link is checked first, so a link Downy can't use stays in Chrome.
-  async openFile(spec) {
-    const draft = await this.manager.draftFile(spec);
+  // draft is the checked link when the caller already has it.
+  async openFile(spec, draft) {
+    draft ??= await this.manager.draftFile(spec);
+    const zip = await readZip(draft, spec.mime);
     return this.open({
-      kind: "file", url: spec.url, draft, site: siteOf(spec.url),
+      kind: "file", url: spec.url, draft, zip, site: siteOf(spec.url),
       view: {
         kind: "file", title: draft.filename, site: siteOf(spec.url), size: draft.expected || 0, ext: draft.ext || "",
-        optionId: "file", targets: { file: this.manager.target(draft) },
+        optionId: "file", targets: { file: this.manager.target(draft) }, zip: zip && zipView(zip),
+        dupes: this.dupes({ url: spec.url, filename: draft.filename, size: draft.expected }),
       },
     });
   }
@@ -144,12 +181,12 @@ class Prompts {
       win.show();
       win.focus();
       // For testing, like the main window: a script to run in the window, then a screenshot.
-      if (!app.isPackaged && process.env.DOWNY_SCREENSHOT) {
+      if (testVar("DOWNY_SCREENSHOT")) {
         setTimeout(async () => {
-          if (process.env.DOWNY_PROMPT_EVAL) await win.webContents.executeJavaScript(process.env.DOWNY_PROMPT_EVAL).catch(() => {});
+          if (testVar("DOWNY_PROMPT_EVAL")) await win.webContents.executeJavaScript(testVar("DOWNY_PROMPT_EVAL")).catch(() => {});
           await new Promise((r) => setTimeout(r, 600));
           const img = await win.webContents.capturePage();
-          require("fs").writeFileSync(`${process.env.DOWNY_SCREENSHOT}-prompt-${box.entries[0]?.id}.png`, img.toPNG());
+          require("fs").writeFileSync(`${testVar("DOWNY_SCREENSHOT")}-prompt-${box.entries[0]?.id}.png`, img.toPNG());
         }, 1200);
       }
     });
@@ -164,6 +201,7 @@ class Prompts {
   forget(item) {
     if (item.state === "open") item.state = "cancelled";
     item.draft = null;
+    item.zip = null;
     setTimeout(() => this.items.delete(item.id), KEEP);
   }
 
@@ -197,19 +235,22 @@ class Prompts {
     return this.view(box);
   }
 
-  // choice for one download: { optionId, dir, name }.
+  // choice for one download: { optionId, dir, name, clip, files }, where files lists the entries picked
+  // from a ZIP, or is left out for the whole file.
   // For several, or a batch: { order, formats, mode, dir }, where order lists request ids
   // top to bottom and formats maps a video's request id to the format picked on its row.
   async submit(box, choice) {
     if (box.busy) throw new Error("These downloads were already answered.");
     box.busy = true;
     try {
-      const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "" };
+      const schedule = !!choice.schedule;
+      const custom = { dir: typeof choice.dir === "string" ? choice.dir : "", name: typeof choice.name === "string" ? choice.name : "", schedule };
       if (box.entries.length === 1 && !box.collecting) {
         const item = box.entries[0];
+        const subs = Array.isArray(choice.subtitles) && choice.subtitles.every((x) => typeof x === "string") ? choice.subtitles : undefined;
         const d = item.kind === "video"
-          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom)
-          : this.manager.commit(item.draft, custom);
+          ? await this.manager.add(item.url, choice.optionId || item.view.optionId, custom, choice.clip, subs)
+          : this.manager.commit(item.zip ? chooseEntries(item.draft, item.zip, choice.files) : item.draft, custom);
         this.started(item, d);
         box.win?.close();
         this.onStart(d);
@@ -223,7 +264,7 @@ class Prompts {
       for (const e of entries) {
         drafts.push(e.kind === "video" ? await this.manager.draftVideo(e.url, String(formats[e.id] || e.view.optionId)) : e.draft);
       }
-      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir }, choice.mode === "all" ? "all" : "one");
+      const { downloads } = this.manager.commitBatch(drafts, { dir: custom.dir, schedule }, choice.mode === "all" ? "all" : "one");
       entries.forEach((e, k) => this.started(e, downloads[k]));
       box.win?.close();
       this.onStart(downloads[0]);

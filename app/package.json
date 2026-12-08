@@ -1,7 +1,7 @@
 {
   "name": "downy",
   "productName": "Downy",
-  "version": "3.1.0",
+  "version": "3.4.0",
   "description": "Downy download manager for YouTube videos",
   "main": "src/main/main.js",
   "private": true,
@@ -41,7 +41,6 @@
         "repo": "downy"
       }
     ],
-    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "dist"
     },
@@ -62,13 +61,15 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "undici": "^6.21.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",
     "eslint": "^10.12.0",
+    "fast-check": "4.10.3",
     "globals": "^17.14.0"
   }
 }

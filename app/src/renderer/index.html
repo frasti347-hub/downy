@@ -8,6 +8,10 @@
 <link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css">
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="filetree.css">
+<link rel="stylesheet" href="trimmer.css">
+<link rel="stylesheet" href="playlist.css">
+<link rel="stylesheet" href="grab.css">
 </head>
 <body>
 <div class="sky" aria-hidden="true"><div class="sky-art"></div></div>
@@ -57,6 +61,10 @@
         <span class="view-meta" id="viewMeta"></span>
         <span class="view-acts" id="viewActs"></span>
       </div>
+      <div class="search" id="searchBox" hidden>
+        <input id="search" type="search" placeholder="Search finished files" aria-label="Search finished files" spellcheck="false" autocomplete="off">
+        <button type="button" id="searchClear" aria-label="Clear search" data-icon="x" hidden></button>
+      </div>
       <div class="chips" id="folderChips" role="group" aria-label="Folders" hidden></div>
     </section>
 
@@ -65,6 +73,7 @@
       <label class="sr-only" for="url">Link to download</label>
       <input id="url" type="text" spellcheck="false" placeholder="Paste a YouTube link or a file link">
       <span class="hint" id="composerHint"><span data-icon="link"></span>YouTube files are sorted by format, other files go into Downloads</span>
+      <button class="sch-btn" type="button" id="scheduleBtn" aria-pressed="false" aria-label="Add to the schedule" title="Add to the schedule" data-icon="clock"></button>
       <button class="send" type="submit" id="sendBtn" aria-label="Download" title="Download" data-icon="arrowUp"></button>
       <div class="picker" id="picker" hidden></div>
     </form>
@@ -72,6 +81,7 @@
     <section class="list-wrap" id="listWrap" aria-label="Downloads">
       <div class="list" id="list"></div>
       <p class="list-empty" id="listEmpty" hidden></p>
+      <div class="list-more" id="listMore" hidden></div>
     </section>
 
     <div class="foot" id="foot" hidden></div>
@@ -91,6 +101,7 @@
       <h2 class="set-nav-title" id="settingsTitle">Settings</h2>
       <button type="button" class="set-link" data-page="saving" data-icon="folder"><span>Saving</span></button>
       <button type="button" class="set-link" data-page="speed" data-icon="zap"><span>Speed</span></button>
+      <button type="button" class="set-link" data-page="schedule" data-icon="clock"><span>Schedule</span></button>
       <button type="button" class="set-link" data-page="chrome" data-icon="chrome"><span>Chrome</span></button>
       <button type="button" class="set-link" data-page="app" data-icon="monitor"><span>App</span></button>
       <button type="button" class="set-link" data-page="customization" data-icon="sparkles" aria-label="Customization" title="Customization"><span>Customization</span></button>
@@ -122,6 +133,13 @@
               </span>
               <input type="checkbox" class="switch" name="organize">
             </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Save subtitles as .srt files beside the video</span>
+                <span class="field-help">Leave this off to embed them inside the MP4 file.</span>
+              </span>
+              <input type="checkbox" class="switch" name="subtitleFiles">
+            </label>
           </div>
         </section>
 
@@ -151,6 +169,74 @@
                 <button type="button" data-step="maxActive" data-delta="1" aria-label="More downloads at once" data-icon="plus"></button>
               </div>
             </div>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Use every internet connection</span>
+                <span class="field-help">Downloads over Wi-Fi, Ethernet and a tethered phone at once. Leave it off while you use a VPN.</span>
+              </span>
+              <input type="checkbox" class="switch" name="allNetworks">
+            </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Limit download speed</span>
+                <span class="field-help">Caps all downloads together so calls and games stay smooth.</span>
+              </span>
+              <input type="checkbox" class="switch" name="limitOn">
+            </label>
+            <div class="field">
+              <span class="field-text">
+                <span class="field-label" id="speedLimitLabel">Speed limit</span>
+              </span>
+              <div class="rate-pair" role="group" aria-labelledby="speedLimitLabel">
+                <input type="number" class="rate-input" name="speedLimit" min="1" step="any" aria-label="Speed limit">
+                <select class="rate-unit" name="limitUnit" aria-label="Speed limit unit">
+                  <option value="KB">KB/s</option>
+                  <option value="MB">MB/s</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="set-page" data-page="schedule" aria-labelledby="pSchedule" hidden>
+          <h3 id="pSchedule">Schedule</h3>
+          <p class="set-page-help">Once pauses what didn't finish at the stop time. Every day goes on the next day. Sleep and Shut down wait 60 seconds so you can cancel. If Downy was closed at the start time, it starts the scheduled downloads when it opens, unless the stop time has passed.</p>
+          <div class="card">
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Start at</span>
+              </span>
+              <input type="time" class="set-input" id="schStart" name="schStart" required>
+            </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Repeat</span>
+              </span>
+              <select class="set-input" id="schRepeat" name="schRepeat">
+                <option value="daily">Every day</option>
+                <option value="once">Once</option>
+              </select>
+            </label>
+            <div class="field">
+              <label class="field-text" for="schStopOn">
+                <span class="field-label">Stop at</span>
+                <span class="field-help">Pauses scheduled downloads that are still running</span>
+              </label>
+              <div class="set-stop">
+                <input type="checkbox" class="switch" id="schStopOn" name="schStopOn" aria-label="Use a stop time">
+                <input type="time" class="set-input" id="schStop" name="schStop" aria-label="Stop time" required>
+              </div>
+            </div>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">When the scheduled downloads finish</span>
+              </span>
+              <select class="set-input" id="schAfter" name="schAfter">
+                <option value="nothing">Do nothing</option>
+                <option value="sleep">Sleep</option>
+                <option value="shutdown">Shut down</option>
+              </select>
+            </label>
           </div>
         </section>
 
@@ -171,6 +257,13 @@
                 <span class="field-help">A small window to pick the name, the folder and the format first</span>
               </span>
               <input type="checkbox" class="switch" name="confirm">
+            </label>
+            <label class="field">
+              <span class="field-text">
+                <span class="field-label">Warn about files you already have</span>
+                <span class="field-help">Says so before a link, video or file is downloaded a second time, and asks even when Ask before each download is off</span>
+              </span>
+              <input type="checkbox" class="switch" name="warnDuplicates">
             </label>
             <label class="field">
               <span class="field-text">
@@ -328,11 +421,36 @@
   </div>
 </dialog>
 
+<dialog class="limit-dialog" id="limitDialog" aria-labelledby="limitTitle">
+  <form method="dialog" class="limit-form" id="limitForm" novalidate>
+    <h2 class="limit-title" id="limitTitle">Limit this download</h2>
+    <div class="rate-pair">
+      <input type="number" class="rate-input" name="speedLimit" min="1" step="any" aria-label="Speed limit">
+      <select class="rate-unit" name="limitUnit" aria-label="Speed limit unit">
+        <option value="KB">KB/s</option>
+        <option value="MB">MB/s</option>
+      </select>
+    </div>
+    <div class="limit-actions">
+      <button type="button" class="btn ghost" id="limitClear">No limit</button>
+      <button type="submit" class="btn primary" id="limitApply">Apply</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script src="icons.js"></script>
 <script src="motion.js"></script>
+<script src="times.js"></script>
 <script src="names.js"></script>
+<script src="dupes.js"></script>
+<script src="search.js"></script>
+<script src="filetree.js"></script>
+<script src="trimmer.js"></script>
+<script src="playlist.js"></script>
+<script src="grab.js"></script>
+<script src="delta.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

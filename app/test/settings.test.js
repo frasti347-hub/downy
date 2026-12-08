@@ -72,3 +72,32 @@ test("set saves to disk and tells listeners", (t) => {
   assert.equal(seen.maxActive, 5);
   assert.equal(new Settings(dir).get().maxActive, 5);
 });
+
+test("allNetworks defaults to false and saves as a boolean", (t) => {
+  const dir = tempDir(t);
+  const s = new Settings(dir);
+  assert.equal(s.get().allNetworks, false);
+  assert.equal(s.set({ allNetworks: 1 }).allNetworks, true);
+  assert.equal(new Settings(dir).get().allNetworks, true);
+  assert.equal(s.set({ allNetworks: 0 }).allNetworks, false);
+  assert.equal(new Settings(dir).get().allNetworks, false);
+});
+
+test("subtitle settings start as embedded and with no remembered languages", (t) => {
+  const v = new Settings(tempDir(t)).get();
+  assert.equal(v.subtitleFiles, false);
+  assert.deepEqual(v.subtitleLangs, []);
+});
+
+test("set keeps only strings in a list, the newest 20, and ignores anything that is not a list", (t) => {
+  const dir = tempDir(t);
+  const s = new Settings(dir);
+  assert.deepEqual(s.set({ subtitleLangs: ["de", 5, null, "en", { a: 1 }] }).subtitleLangs, ["de", "en"]);
+  const many = Array.from({ length: 25 }, (_, i) => `l${i}`);
+  assert.deepEqual(s.set({ subtitleLangs: many }).subtitleLangs, many.slice(5));
+  assert.deepEqual(s.set({ subtitleLangs: "de" }).subtitleLangs, many.slice(5));
+  assert.deepEqual(s.set({ subtitleLangs: { length: 1, 0: "de" } }).subtitleLangs, many.slice(5));
+  assert.deepEqual(new Settings(dir).get().subtitleLangs, many.slice(5), "saved to disk");
+  assert.deepEqual(s.set({ subtitleLangs: [] }).subtitleLangs, []);
+  assert.equal(s.set({ subtitleFiles: 1 }).subtitleFiles, true);
+});

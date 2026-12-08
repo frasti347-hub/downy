@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const { parseQuery, siteOf, findTerms, applyDelta } = window;
 const state = {
   downloads: [],
   settings: null,
@@ -10,7 +11,9 @@ const state = {
   toolsMode: "first", // "first" run, "missing" at a later start, or "settings"
   tab: "downloads", // "downloads", "done" or "failed"
   folder: null, // a folder picked on the Finished tab, such as "YouTube/1080p"
-  picker: null, // { url, info }
+  query: "", // search text on the Finished tab
+  terms: [], // parsed terms of state.query
+  picker: null, // { url, info, trim, clip, error, run, seq }
   rows: new Map(), // row parts by download id
   secs: new Map(), // list sections by id
   speed: 0, // smoothed total download speed in bytes per second
@@ -20,13 +23,18 @@ const state = {
   batchPos: new Map(), // download id -> { k, n, next }: its place in its batch
   batchStates: new Map(), // batch id -> its state at the last render, to notice when one finishes
   select: null, // { ids, anchor } while picking files
+  schedule: null, // { start, stop, repeat, after, next, running, until, countdown }
+  scheduleMode: false, // composer toggle: add next downloads to the schedule
+  byId: new Map(), // the rows of state.downloads by id, which updates from main patch
+  shownRows: 0, // rows the Finished list puts on the page before more scroll into view
+  listKey: "", // the view, folder and search the list showed last, to start shownRows over on a change
 };
 
 const LIVE = new Set(["downloading", "merging", "converting"]);
 const FAILED = new Set(["error", "cancelled"]);
 // Files that can be picked for a batch: waiting, paused and failed ones.
 const PICKABLE = new Set(["queued", "paused", "error"]);
-const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused";
+const isActive = (d) => LIVE.has(d.status) || d.status === "queued" || d.status === "paused" || d.status === "scheduled";
 const TABS = [
   { id: "downloads", label: "Downloads", tone: "live", test: isActive },
   { id: "done", label: "Finished", tone: "", test: (d) => d.status === "done" },
@@ -123,7 +131,12 @@ function renderTabs() {
     if (state.tab === t.id) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
-  placePill(bar, bar.querySelector('.tab[aria-current="page"]'));
+  // Placing the highlight reads the layout, which made every render lay out the whole page twice.
+  // A tab whose width changes moves it through the ResizeObserver in makeTabs, so only a new tab needs it here.
+  if (bar.dataset.current !== state.tab) {
+    bar.dataset.current = state.tab;
+    placePill(bar, bar.querySelector('.tab[aria-current="page"]'));
+  }
 }
 
 function openTab(id, folder = null) {
@@ -166,7 +179,7 @@ const inFolder = (d, key) => folderOf(d) === key || folderOf(d).startsWith(key +
 
 // The folders finished files are in, as the disk has them: Downloads, then YouTube and
 // Videos with one folder per format, then folders picked in the confirm window.
-function folderKeys(done) {
+function folderKeys(done, counted = done) {
   const fc = {};
   for (const d of done) {
     const dir = folderOf(d);
@@ -187,12 +200,89 @@ function folderKeys(done) {
   }
   keys.push(...Object.keys(fc).filter((k) => !k.includes("/") && !known.has(k) && !VIDEO_GROUPS.includes(k)).sort((a, b) => a.localeCompare(b)));
   if (fc.Other) keys.push("Other");
-  return keys.map((k) => ({ key: k, count: done.filter((d) => inFolder(d, k)).length }));
+  return keys.map((k) => ({ key: k, count: counted.filter((d) => inFolder(d, k)).length }));
+}
+
+// ------------------------------------------------------------------ search
+
+const searchCache = new Map();
+
+function fieldsOf(d) {
+  const dir = folderOf(d);
+  const key = [d.title, d.filename, d.url, dir].join("\n");
+  let entry = searchCache.get(d.id);
+  if (!entry || entry.key !== key) {
+    entry = {
+      key,
+      fields: [d.title, d.filename, siteOf(d.url), savedIn(d), folderLabel(dir)]
+        .map((s) => (s || "").toLocaleLowerCase()),
+    };
+    searchCache.set(d.id, entry);
+  }
+  return entry.fields;
+}
+
+const searching = () => state.tab === "done" && state.terms.length > 0;
+// fieldsOf and parseQuery both give lower case already, so this is matchFields without folding every field again.
+const found = (d) => {
+  const fields = fieldsOf(d);
+  return state.terms.every((t) => fields.some((f) => f.includes(t)));
+};
+
+function setQuery(q) {
+  state.query = q;
+  state.terms = parseQuery(q);
+}
+
+function clearSearch(focus = false) {
+  setQuery("");
+  $("search").value = "";
+  render();
+  if (focus) $("search").focus();
+}
+
+function markText(parent, text, terms) {
+  if (!text) return;
+  const ranges = findTerms(text, terms);
+  if (!ranges.length) {
+    parent.append(text);
+    return;
+  }
+  let pos = 0;
+  for (const [start, end] of ranges) {
+    if (start > pos) parent.append(text.slice(pos, start));
+    parent.append(el("mark", "", text.slice(start, end)));
+    pos = end;
+  }
+  if (pos < text.length) parent.append(text.slice(pos));
 }
 
 // ------------------------------------------------------------------- list
 
-const isToday = (ts) => !!ts && new Date(ts).toDateString() === new Date().toDateString();
+// Today's and yesterday's date strings, made once a second instead of once per row.
+let dayKeys = { at: 0, today: "", yesterday: "" };
+function days() {
+  const now = Date.now();
+  if (now - dayKeys.at > 1000) {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    dayKeys = { at: now, today: new Date(now).toDateString(), yesterday: y.toDateString() };
+  }
+  return dayKeys;
+}
+const isToday = (ts) => !!ts && new Date(ts).toDateString() === days().today;
+// Making an Intl formatter costs far more than using one, and the Finished list formats a date on every row.
+const formatters = new Map();
+function formatDate(ts, opts) {
+  const key = JSON.stringify(opts);
+  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat([], opts));
+  return formatters.get(key).format(ts);
+}
+function isTomorrow(ts) {
+  const t = new Date();
+  t.setDate(t.getDate() + 1);
+  return !!ts && new Date(ts).toDateString() === t.toDateString();
+}
 const byOrder = (a, b) => (a.order ?? a.created) - (b.order ?? b.created) || a.created - b.created;
 const newest = (a, b) => (b.finished || b.created) - (a.finished || a.created);
 // Running and paused files get a row with the segment bar. Waiting, finished and failed ones a 46px row.
@@ -204,6 +294,9 @@ const CAP_OVER = 12;
 const CAP_SHOW = 8;
 // The Downloads tab shows this many of today's finished files when nothing runs.
 const TODAY_SHOW = 5;
+// The Finished list shows whole days until about this many rows are on the page, and as many again
+// each time its end scrolls into view. Thousands of rows made every render and every key in search slow.
+const LIST_STEP = 100;
 
 // Opened "Show more" rows stay that way across restarts.
 const prefs = (() => {
@@ -225,10 +318,8 @@ function savePrefs() {
 function dayLabel(ts) {
   const d = new Date(ts);
   if (isToday(ts)) return "Today";
-  const y = new Date();
-  y.setDate(y.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  if (d.toDateString() === days().yesterday) return "Yesterday";
+  return formatDate(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
 
 const batchGroup = (b) => ({ id: `batch-${b.id}`, key: "batch", batch: b, label: b.label, items: b.files });
@@ -245,7 +336,8 @@ function viewOf() {
 
 function groups(view) {
   if (view === "done") {
-    const items = state.downloads.filter((d) => d.status === "done" && (!state.folder || inFolder(d, state.folder))).sort(newest);
+    const match = searching();
+    const items = state.downloads.filter((d) => d.status === "done" && (!state.folder || inFolder(d, state.folder)) && (!match || found(d))).sort(newest);
     const days = new Map();
     for (const d of items) {
       const k = new Date(d.finished || d.created).toDateString();
@@ -261,11 +353,12 @@ function groups(view) {
   const loose = (test, sort) => state.downloads.filter((d) => !d.batch && test(d)).sort(sort);
   const shown = state.batchList.filter(batchShown);
   if (view === "busy") {
-    // One list, no headings: running batches, running and paused files, waiting files, then what failed.
+    // One list, no headings: running batches, running and paused files, waiting files, scheduled files, then what failed.
     return [
       ...shown.filter((b) => b.state === "running").map(batchGroup),
       { id: "live", key: "live", items: loose(isFull, byOrder) },
       { id: "waiting", key: "waiting", items: loose((d) => d.status === "queued", byOrder) },
+      { id: "scheduled", key: "scheduled", label: scheduleHeading(), items: loose((d) => d.status === "scheduled", byOrder) },
       ...shown.filter((b) => b.state !== "running").map(batchGroup),
       { id: "run-failed", key: "run-failed", items: runFailed() },
     ].filter((g) => g.items.length);
@@ -282,7 +375,22 @@ function groups(view) {
 
 // ---------------------------------------------------------------- batches
 
-const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (ts) => formatDate(new Date(ts), { hour: "2-digit", minute: "2-digit" });
+
+function scheduleWhen(sch = state.schedule) {
+  if (!sch) return "Scheduled";
+  if (sch.running) return "Starting";
+  if (!sch.next) return sch.start ? `Starts at ${sch.start}` : "Scheduled";
+  const day = isToday(sch.next) ? "today" : isTomorrow(sch.next) ? "tomorrow" : dayLabel(sch.next);
+  return `Starts ${day} at ${clock(sch.next)}`;
+}
+
+function scheduleHeading() {
+  if (!state.schedule) return "Scheduled";
+  if (state.schedule.running) return "Scheduled, starting";
+  return `Scheduled, ${scheduleWhen(state.schedule).replace(/^S/, "s")}`;
+}
+
 // Batches come from the batch fields on each file, newest first.
 function buildBatches() {
   const map = new Map();
@@ -300,9 +408,10 @@ function buildBatches() {
     b.cancelled = count((d) => d.status === "cancelled");
     b.waiting = count((d) => d.status === "queued");
     b.paused = count((d) => d.status === "paused");
+    b.scheduled = count((d) => d.status === "scheduled");
     b.live = b.files.filter((d) => LIVE.has(d.status));
     b.mode = b.files[0].batchMode === "all" ? "all" : "one";
-    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : "finished";
+    b.state = b.live.length || b.waiting ? "running" : b.paused ? "paused" : b.scheduled ? "scheduled" : "finished";
     const { label, cut } = batchName(b.files);
     b.label = label;
     b.short = (d) => (cut ? d.title.slice(cut) : d.title);
@@ -507,11 +616,9 @@ const place = (n) => (n === 1 ? "Next in line" : `${n}${suffix(n)} in line`);
 function shortWhen(ts) {
   if (!ts) return "";
   const d = new Date(ts);
-  if (isToday(ts)) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const y = new Date();
-  y.setDate(y.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  if (isToday(ts)) return clock(ts);
+  if (d.toDateString() === days().yesterday) return "Yesterday";
+  return formatDate(d, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
 
 // ---------------------------------------------------------------- status
@@ -522,6 +629,7 @@ function renderStatus(view, est) {
   const live = state.downloads.filter((d) => LIVE.has(d.status));
   const waiting = state.downloads.filter((d) => d.status === "queued");
   const paused = state.downloads.filter((d) => d.status === "paused");
+  const scheduled = state.downloads.filter((d) => d.status === "scheduled");
   if (live.length || waiting.length) {
     if (!state.run || state.run.result) state.run = { ids: new Set(), started: Date.now(), result: null };
     for (const d of [...live, ...waiting]) state.run.ids.add(d.id);
@@ -532,7 +640,7 @@ function renderStatus(view, est) {
   if (view !== "busy") return;
 
   // Failed files leave the bar. They have their own line in the list.
-  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, paused: 2, queued: 3 };
+  const rank = { done: 0, downloading: 1, merging: 1, converting: 1, paused: 2, queued: 3, scheduled: 4 };
   const startOf = (d) => est.starts.get(d.id) ?? Infinity;
   const bar = state.downloads.filter((d) => d.status in rank && (isActive(d) || state.run?.ids.has(d.id)))
     .sort((a, b) => rank[a.status] - rank[b.status] || startOf(a) - startOf(b) || byOrder(a, b));
@@ -550,30 +658,40 @@ function renderStatus(view, est) {
   } else if (waiting.length) {
     label = `${files(waiting.length)} waiting`;
     big = "Starting";
-  } else {
+  } else if (paused.length) {
     label = `${files(paused.length)} paused`;
     big = "Paused";
+  } else {
+    label = `${files(scheduled.length)} scheduled`;
+    big = scheduleWhen();
   }
-  box.dataset.state = live.length || waiting.length ? "running" : "paused";
+  box.dataset.state = live.length || waiting.length ? "running" : paused.length ? "paused" : "scheduled";
   $("statusLabel").textContent = label;
   if ($("statusBig").textContent !== big) $("statusBig").textContent = big;
   const sub = [];
-  if (state.speed && live.length) sub.push(`${size(state.speed)}/s`);
+  if (state.speed && live.length) {
+    sub.push(state.settings?.limitOn
+      ? `${size(state.speed)}/s, limit ${size(state.settings.speedLimit)}/s`
+      : `${size(state.speed)}/s`);
+  }
   if (togo) sub.push(`${some ? "at least " : ""}${size(togo)} to go`);
   $("statusSub").textContent = sub.join(", ");
 
   const act = $("statusAct");
   const running = live.length || waiting.length;
-  const sig = running ? "pause" : "resume";
-  if (act.dataset.sig !== sig) {
-    const changed = !!act.dataset.sig;
-    act.dataset.sig = sig;
-    if (!act.querySelector(".lbl")) act.replaceChildren(el("span", "lbl"));
-    act.querySelector(":scope > svg")?.remove();
-    act.insertAdjacentHTML("afterbegin", icon(running ? "pause" : "play"));
-    if (changed) popIcon(act);
-    morph(act.querySelector(".lbl"), running ? "Pause all" : "Resume all");
-    act.onclick = () => call(running ? downy.pauseAll : downy.resumeAll);
+  act.hidden = !running && !paused.length;
+  if (!act.hidden) {
+    const sig = running ? "pause" : "resume";
+    if (act.dataset.sig !== sig) {
+      const changed = !!act.dataset.sig;
+      act.dataset.sig = sig;
+      if (!act.querySelector(".lbl")) act.replaceChildren(el("span", "lbl"));
+      act.querySelector(":scope > svg")?.remove();
+      act.insertAdjacentHTML("afterbegin", icon(running ? "pause" : "play"));
+      if (changed) popIcon(act);
+      morph(act.querySelector(".lbl"), running ? "Pause all" : "Resume all");
+      act.onclick = () => call(running ? downy.pauseAll : downy.resumeAll);
+    }
   }
 
   renderStrip($("total"), bar);
@@ -625,10 +743,23 @@ function renderViewHead(view) {
   head.hidden = view !== "done" && view !== "failed";
   if (head.hidden) return;
   const done = state.downloads.filter((d) => d.status === "done");
-  const items = view === "done" ? done.filter((d) => !state.folder || inFolder(d, state.folder)) : state.downloads.filter((d) => FAILED.has(d.status));
+  const match = searching();
+  const folderDone = view === "done" ? done.filter((d) => !state.folder || inFolder(d, state.folder)) : [];
+  const items = view === "done" ? (match ? folderDone.filter(found) : folderDone) : state.downloads.filter((d) => FAILED.has(d.status));
   $("viewTitle").textContent = view === "done" ? (state.folder ? folderLabel(state.folder) : "Finished") : "Failed";
   const bytes = view === "done" ? sum(items, (d) => d.expected) : 0;
-  $("viewMeta").textContent = items.length ? [files(items.length), bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  if (view === "done" && match) {
+    const count = folderDone.length ? `${items.length.toLocaleString()} of ${folderDone.length.toLocaleString()} ${folderDone.length === 1 ? "file" : "files"}` : "";
+    $("viewMeta").textContent = count ? [count, bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  } else {
+    $("viewMeta").textContent = items.length ? [files(items.length), bytes ? size(bytes) : ""].filter(Boolean).join(", ") : "";
+  }
+  $("searchBox").hidden = view !== "done";
+  if (view === "done") {
+    const input = $("search");
+    if (document.activeElement !== input && input.value !== state.query) input.value = state.query;
+    $("searchClear").hidden = !state.query;
+  }
 
   const a = [];
   const ids = () => items.map((d) => d.id);
@@ -653,14 +784,14 @@ function renderViewHead(view) {
   setActs($("viewActs"), a);
 
   const chips = $("folderChips");
-  const keys = view === "done" ? folderKeys(done) : [];
+  const keys = view === "done" ? folderKeys(done, match ? done.filter(found) : done) : [];
   chips.hidden = keys.length < 2;
   if (chips.hidden) return;
   const sig = keys.map((k) => `${k.key}:${k.count}`).join("|") + "@" + state.folder;
   if (chips.dataset.sig === sig) return;
   chips.dataset.sig = sig;
   const chip = (key, label, count) => {
-    const b = el("button", "chip", label);
+    const b = el("button", "chip" + (count === 0 ? " none" : ""), label);
     b.type = "button";
     if (count != null) b.append(el("span", "n", String(count)));
     b.setAttribute("aria-pressed", String(state.folder === key));
@@ -782,7 +913,7 @@ function sectionActions(s) {
 function updateSection(s, g, headless) {
   s.group = g;
   s.el.dataset.key = g.key;
-  s.head.hidden = headless || g.plain || g.batch;
+  s.head.hidden = (headless && !g.label) || g.plain || g.batch;
   if (s.head.hidden) return;
   s.label.textContent = g.label;
   const total = g.all || g.items;
@@ -822,7 +953,18 @@ function render() {
   const seenRows = new Set();
   const seenSecs = new Set();
   let prevSec = null;
+  const listKey = JSON.stringify([view, state.folder, state.query]);
+  if (state.listKey !== listKey) {
+    state.listKey = listKey;
+    state.shownRows = LIST_STEP;
+  }
+  let budget = view === "done" ? state.shownRows : Infinity;
+  let cut = false;
   for (const g of gs) {
+    if (budget <= 0) {
+      cut = true;
+      break;
+    }
     let s = state.secs.get(g.id);
     if (s && !!s.batch !== !!g.batch) {
       s.el.remove();
@@ -845,6 +987,7 @@ function render() {
     const shown = capped ? items.slice(0, CAP_SHOW) : items;
     // While a row is being dragged, its section keeps the order the user is making.
     placeRows(s.rows, shown, g, est, seenRows, drag && drag.container === s.rows);
+    budget -= shown.length;
     s.rows.dataset.firstHidden = capped ? items[CAP_SHOW].id : "";
     s.rows.setAttribute("aria-label", g.label || g.batch?.label || "Downloads");
     if (long) {
@@ -854,6 +997,11 @@ function render() {
       if (s.rows.lastChild !== s.more) s.rows.append(s.more);
     } else s.more.remove();
   }
+  // Watching again makes the observer report at once, so a tall window keeps adding rows until its end is off screen.
+  const more = $("listMore");
+  more.hidden = !cut;
+  moreRows.unobserve(more);
+  if (cut) moreRows.observe(more);
   for (const [id, s] of state.secs) {
     if (seenSecs.has(id)) continue;
     s.el.remove();
@@ -868,7 +1016,29 @@ function render() {
   const empty = $("listEmpty");
   empty.hidden = gs.length > 0 || view === "idle";
   if (!empty.hidden) {
-    empty.textContent = view === "failed" ? "No failed downloads." : state.folder ? "Nothing in this folder yet." : "No finished downloads yet.";
+    if (searching()) {
+      const other = state.folder ? state.downloads.filter((d) => d.status === "done" && !inFolder(d, state.folder) && found(d)).length : 0;
+      const msg = `Nothing matches "${state.query.trim()}".` + (other ? ` ${files(other)} in other folders do.` : "");
+      // Renders come with every progress tick, so rebuild only on a change to keep focus on the buttons.
+      if (empty.dataset.sig !== msg) {
+        empty.dataset.sig = msg;
+        const acts = el("span", "empty-acts");
+        if (other) {
+          const all = el("button", "sec-act", "Search all folders");
+          all.type = "button";
+          all.onclick = () => openTab("done");
+          acts.append(all);
+        }
+        const clr = el("button", "sec-act", "Clear search");
+        clr.type = "button";
+        clr.onclick = () => clearSearch(true);
+        acts.append(clr);
+        empty.replaceChildren(msg, acts);
+      }
+    } else {
+      empty.dataset.sig = "";
+      empty.textContent = view === "failed" ? "No failed downloads." : state.folder ? "Nothing in this folder yet." : "No finished downloads yet.";
+    }
   }
   // A row that moved in the list loses focus, so a keyboard move gives it back.
   if (state.refocus) {
@@ -876,6 +1046,12 @@ function render() {
     state.refocus = null;
   }
 }
+
+const moreRows = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  state.shownRows += LIST_STEP;
+  render();
+}, { root: $("main"), rootMargin: "0px 0px 800px 0px" });
 
 // Puts the rows for `items` into `box` in order, making or reusing each one.
 function placeRows(box, items, g, est, seen, frozen) {
@@ -973,6 +1149,7 @@ function statusLine(d) {
   const pct = Math.floor(d.progress * 100);
   switch (d.status) {
     case "queued": return ["loader", "Waiting for a free slot"];
+    case "scheduled": return ["hourglass", scheduleWhen()];
     case "downloading": return ["arrowDown", d.expected ? `${size(d.downloaded)} of ${size(d.expected)}` : `${size(d.downloaded)} so far`];
     case "paused": return ["pause", d.kind === "file" && d.resumable === false ? "Paused. This server cannot resume, so it starts over" : `Paused at ${pct}%`];
     case "merging": return ["layers", `Joining video and audio ${Math.round(d.postProgress * 100)}%`];
@@ -987,13 +1164,22 @@ function statusLine(d) {
 // The details a running row leaves out, for its tooltip.
 function rowDetails(d) {
   const parts = [statusLine(d)[1]];
+  if (d.clip) parts.push(`Clip ${formatTime(d.clip.start)} to ${formatTime(d.clip.end)}`);
   if (d.status === "downloading") {
     if (d.connections) parts.push(`${d.connections} ${d.connections === 1 ? "connection" : "connections"}`);
-    if (d.stream && d.stream.count > 1) parts.push(`${d.stream.role === "audio" ? "Audio" : "Video"}, part ${d.stream.index} of ${d.stream.count}`);
+    if (d.stream && d.stream.count > 1) parts.push(`${d.stream.role === "audio" ? "Audio" : d.stream.role.startsWith("zip") ? "Files" : "Video"}, part ${d.stream.index} of ${d.stream.count}`);
     parts.push(`${Math.floor(d.progress * 100)}%`);
   }
   if (d.status === "paused" && !(d.kind === "file" && d.resumable === false)) parts.push("Resumes where it stopped");
+  if (d.limit) parts.push(`Limited to ${size(d.limit)}/s`);
   return parts.join(", ");
+}
+
+function effectiveLimit(d) {
+  const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+  const p = d.limit || 0;
+  if (p && g) return Math.min(p, g);
+  return p || g;
 }
 
 // A running or paused file: picture, name, speed and time left, and its pixel bar.
@@ -1031,8 +1217,17 @@ function updateRow(r, d) {
   }
   const rate = [];
   if (d.status === "downloading") {
-    rate.push(el("b", "", d.speed ? `${size(d.speed)}/s` : "Connecting"));
+    rate.push(el("b", "", d.speed ? `${size(d.speed)}/s` : d.indeterminate ? "Fetching the clip" : "Connecting"));
     if (d.speed) rate.push(el("span", "", eta(d.eta)));
+    const cap = effectiveLimit(d);
+    if (cap) {
+      const chip = el("span", "limit-chip", `Limit ${size(cap)}/s`);
+      const g = state.settings?.limitOn ? state.settings.speedLimit : 0;
+      chip.title = d.limit && (!g || d.limit <= g)
+        ? `This download is capped at ${size(cap)}/s`
+        : `All downloads share a ${size(cap)}/s limit`;
+      rate.push(chip);
+    }
   } else rate.push(el("span", "", statusLine(d)[1]));
   r.rate.replaceChildren(...rate);
   r.rate.title = rowDetails(d);
@@ -1081,38 +1276,72 @@ function updateMini(r, d, ctx) {
   else r.el.removeAttribute("aria-description");
   paintPick(r, d);
   paintThumbOnce(r, d);
+  const highlight = searching() && d.status === "done";
+  const marks = highlight ? state.terms.join(" ") : "";
   const sig = [d.status, d.title].join("|");
   if (r.sig !== sig) {
     r.sig = sig;
-    r.title.textContent = d.title;
-    r.title.title = d.title;
+    r.marks = null;
     renderActions(r, d);
     r.stateKey = null;
+  }
+  // Typing changes only the marks, so the row's buttons are not rebuilt on each key.
+  if (r.marks !== marks) {
+    r.marks = marks;
+    if (highlight) {
+      r.title.replaceChildren();
+      markText(r.title, d.title, state.terms);
+    } else {
+      r.title.textContent = d.title;
+    }
+    r.title.title = d.title;
   }
 
   let key;
   if (d.status === "queued") key = `q|${ctx.place}`;
-  else if (d.status === "done") key = `d|${savedIn(d)}`;
+  else if (d.status === "scheduled") key = `s|${scheduleWhen()}`;
+  else if (d.status === "done") key = highlight ? `d|${savedIn(d)}|${marks}|${d.filename || ""}|${d.url || ""}|${d.title || ""}` : `d|${savedIn(d)}`;
   else key = `${d.status}|${d.error}`;
   if (r.stateKey !== key) {
     r.stateKey = key;
     if (d.status === "queued") setPlace(r, ctx.place);
-    else {
+    else if (d.status === "done" && highlight) {
+      const span = el("span");
+      span.append("Saved to ");
+      markText(span, savedIn(d), state.terms);
+      const site = siteOf(d.url);
+      if (site && findTerms(site, state.terms).length) {
+        span.append(", from ");
+        markText(span, site, state.terms);
+      }
+      const name = d.filename || "";
+      if (name && state.terms.some((t) => findTerms(name, [t]).length && !findTerms(d.title || "", [t]).length)) {
+        span.append(", as ");
+        markText(span, name, state.terms);
+      }
+      r.state.replaceChildren(span);
+      r.state.title = "";
+    } else {
       const [ic, text] = statusLine(d);
       r.state.innerHTML = d.status === "done" ? "" : icon(ic);
       r.state.append(el("span", "", text));
       r.state.title = d.status === "error" ? text : "";
     }
   }
+  if (d.status === "queued") r.state.title = d.limit ? rowDetails(d) : "";
 
   const sz = FAILED.has(d.status) ? "" : d.expected ? size(d.expected) : "";
   if (r.size.textContent !== sz) r.size.textContent = sz;
   let when = "";
   if (d.status === "done") when = shortWhen(d.finished);
   else if (d.status === "queued" && ctx.start != null) when = startsIn(ctx.start);
+  else if (d.status === "scheduled" && state.schedule) {
+    when = state.schedule.running ? "Starting" : state.schedule.next ? clock(state.schedule.next) : state.schedule.start;
+  }
   if (r.when.textContent !== when) {
     r.when.textContent = when;
-    r.when.title = d.status === "queued" && when ? `Starts ${when.replace(/^in /, "in about ")} at the current speed` : "";
+    r.when.title = d.status === "queued" && when ? `Starts ${when.replace(/^in /, "in about ")} at the current speed`
+      : d.status === "scheduled" && when ? scheduleWhen() : "";
   }
 }
 
@@ -1135,12 +1364,15 @@ function renderActions(r, d) {
       a.push(top);
     }
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "downloading") {
     a.push(actionButton("Pause", "pause", () => call(downy.pause, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "paused") {
     a.push(actionButton("Resume", "play", () => call(downy.resume, id)));
+    a.push(actionButton("Limit speed", "gauge", () => openLimitDialog(id)));
     a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "error") {
     a.push(textButton("Retry", "retry", () => call(downy.resume, id)));
@@ -1149,6 +1381,9 @@ function renderActions(r, d) {
     a.push(actionButton("Open file", "play", () => call(downy.openFile, id)));
     a.push(actionButton("Show in folder", "folder", () => call(downy.reveal, id)));
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
+  } else if (d.status === "scheduled") {
+    a.push(textButton("Start now", "play", () => call(downy.resume, id)));
+    a.push(actionButton("Cancel download", "x", () => call(downy.cancel, id), "danger"));
   } else if (d.status === "cancelled") {
     a.push(actionButton("Remove from list", "trash", () => call(downy.remove, id), "danger"));
   }
@@ -1169,6 +1404,7 @@ function renderBar(r, d) {
   const post = d.status === "merging" || d.status === "converting";
   bar.classList.toggle("post", post);
   bar.classList.toggle("paused", d.status === "paused" || d.status === "queued");
+  bar.classList.toggle("wait", !!d.indeterminate);
   const segs = post ? [{ s: 0, e: 1, p: d.postProgress || 0, live: true }]
     : d.segments.length ? d.segments : [{ s: 0, e: 1, p: d.progress, live: false }];
   if (bar.children.length !== segs.length) {
@@ -1238,6 +1474,8 @@ function updateBatchRow(c, b, est) {
     rate.push(el("span", "", left != null ? `${span(left)} left, ${pos}` : pos));
   } else if (b.state === "paused") {
     rate.push(el("span", "held", `Paused, ${through} of ${n} through`));
+  } else if (b.state === "scheduled") {
+    rate.push(el("span", "", scheduleWhen()));
   } else {
     if (b.saved) rate.push(el("span", "ok", `${b.saved} saved`));
     if (b.failed) rate.push(el("span", "bad", `${b.failed} failed`));
@@ -1262,6 +1500,8 @@ function updateBatchRow(c, b, est) {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else if (b.state === "paused") {
     acts.push(["Resume batch", "play", "", () => call(downy.resumeBatch, b.id)]);
+    acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
+  } else if (b.state === "scheduled") {
     acts.push(["Cancel batch", "x", "danger", () => call(downy.cancelBatch, b.id)]);
   } else {
     if (b.failed) acts.push(["Retry failed", "retry", "text", () => call(downy.retryBatch, b.id)]);
@@ -1402,6 +1642,12 @@ function setHint(text, bad = false, ic = "link") {
 }
 
 function defaultHint() {
+  if (state.scheduleMode) {
+    const at = state.schedule?.next ? clock(state.schedule.next) : state.schedule?.start || "02:00";
+    setHint(state.schedule?.running ? "Adds to the schedule. Starts now" : `Adds to the schedule. Starts at ${at}`, false, "clock");
+    $("composerHint").classList.add("sch");
+    return;
+  }
   setHint(state.settings?.organize === false
     ? "YouTube files go into YouTube, other files into Downloads"
     : "YouTube files are sorted by format, other files go into Downloads");
@@ -1420,8 +1666,14 @@ async function addFile(url) {
   send.disabled = true;
   setHint("Checking the link", false, "loader");
   try {
-    const res = await downy.addFile(url);
+    const res = await downy.addFile(url, undefined, state.scheduleMode);
     if (!res.ok) return setHint(res.error, true, "alert");
+    if (res.data.zip) return openZip(url, res.data.zip);
+    if (res.data.dupe) {
+      state.picker = { url, dupe: res.data.dupe };
+      renderPicker();
+      return defaultHint();
+    }
     $("url").value = "";
     defaultHint();
     state.tab = "downloads";
@@ -1451,7 +1703,8 @@ async function getFormats(url) {
       setHint(res.error, true, "alert");
       return;
     }
-    state.picker = { url, info: res.data };
+    if (!res.data.options) return openPlaylist(res.data.list);
+    state.picker = { url, info: res.data, trim: false, clip: null, error: "", run: Promise.resolve(), seq: 0, subs: new Set(res.data.subtitlePick || []) };
     renderPicker();
     defaultHint();
   } finally {
@@ -1466,6 +1719,118 @@ async function getFormats(url) {
   }
 }
 
+// A ZIP on a server that sends parts of files: the picker lists its files, so only the
+// ones picked are downloaded. Reading the list needs the main process to probe the link.
+const isZipLink = (url) => {
+  try {
+    return /\.zip$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+};
+
+let zipRequest = 0;
+
+async function checkZip(url) {
+  const req = ++zipRequest;
+  setHint("Reading the files in this ZIP", false, "loader");
+  const res = await downy.checkFile(url);
+  if (req !== zipRequest || $("url").value.trim() !== url) return;
+  if (res.ok && res.data) openZip(url, res.data);
+  else if (res.ok) setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
+  else setHint(res.error, true, "alert");
+}
+
+function openZip(url, zip) {
+  state.picker = { url, zip };
+  renderPicker();
+  defaultHint();
+}
+
+function renderZip(p) {
+  const { url, zip } = state.picker;
+  const head = el("div", "pick-head");
+  const txt = el("div");
+  txt.append(el("div", "pick-title", zip.title), el("div", "pick-sub", `${files(zip.files.length)}, ${size(zip.size)}`));
+  head.append(el("span", "ft-tile", "ZIP"), txt);
+  const some = el("button", "btn primary");
+  const whole = el("button", "btn", "Download whole archive");
+  const cancel = el("button", "btn ghost", "Cancel");
+  for (const b of [some, whole, cancel]) b.type = "button";
+  let tree = null;
+  const sync = () => {
+    const n = tree.picked().length;
+    some.textContent = n ? `Download ${files(n)}` : "Pick files to download";
+    some.disabled = !n;
+  };
+  tree = fileTree(zip.files, { size, onChange: sync });
+  const start = async (picked) => {
+    closePicker();
+    $("url").value = "";
+    try {
+      const d = await call(downy.addFile, url, picked, state.scheduleMode);
+      state.tab = "downloads";
+      state.folder = null;
+      flash(d.id);
+    } catch {}
+  };
+  some.onclick = () => start(tree.all() ? null : tree.picked());
+  whole.onclick = () => start(null);
+  cancel.onclick = closePicker;
+  const actions = el("div", "pick-actions");
+  actions.append(some, whole, cancel);
+  p.replaceChildren(head, ...(zip.dupes?.length ? [dupeBox(zip.dupes)] : []), tree.el, actions);
+  p.hidden = false;
+  sync();
+  some.focus();
+}
+
+// The amber note in a picker about a download Downy already has, with a button to it.
+function dupeBox(dupes) {
+  const box = el("p", "dup");
+  box.setAttribute("role", "status");
+  box.innerHTML = icon("info");
+  const go = el("button", "link", dupeAction(dupes));
+  go.type = "button";
+  const d = dupes[0];
+  go.onclick = () => (d.status === "done" ? downy.reveal(d.id) : flash(d.id));
+  box.append(el("span", "dup-text", dupeNote(dupes)), go);
+  return box;
+}
+
+// A pasted file link Downy already has: download it again, or leave it.
+function renderDupe(p) {
+  const { url, dupe } = state.picker;
+  const head = el("div", "pick-head");
+  const txt = el("div");
+  txt.append(el("div", "pick-title", dupe.title), el("div", "pick-sub", size(dupe.size) || "Size unknown"));
+  head.append(el("span", "ft-tile", (dupe.ext || "file").toUpperCase().slice(0, 4)), txt);
+  const again = el("button", "btn primary", "Download again");
+  const cancel = el("button", "btn ghost", "Cancel");
+  for (const b of [again, cancel]) b.type = "button";
+  again.onclick = async () => {
+    again.disabled = true;
+    const res = await downy.addFile(url, undefined, state.scheduleMode, true);
+    if (state.picker?.dupe !== dupe) return;
+    if (!res.ok) {
+      again.disabled = false;
+      return setHint(res.error, true, "alert");
+    }
+    if (res.data.zip) return openZip(url, res.data.zip);
+    closePicker();
+    $("url").value = "";
+    state.tab = "downloads";
+    state.folder = null;
+    flash(res.data.id);
+  };
+  cancel.onclick = closePicker;
+  const actions = el("div", "pick-actions");
+  actions.append(again, cancel);
+  p.replaceChildren(head, dupeBox(dupe.dupes), actions);
+  p.hidden = false;
+  again.focus();
+}
+
 function renderPicker() {
   const p = $("picker");
   if (!state.picker) {
@@ -1473,6 +1838,10 @@ function renderPicker() {
     p.replaceChildren();
     return;
   }
+  if (state.picker.zip) return renderZip(p);
+  if (state.picker.dupe) return renderDupe(p);
+  if (state.picker.grab) return renderGrab(p);
+  if (state.picker.playlist) return renderPlaylist(p);
   const { info } = state.picker;
   const head = el("div", "pick-head");
   const img = el("img");
@@ -1481,13 +1850,20 @@ function renderPicker() {
   img.referrerPolicy = "no-referrer";
   const txt = el("div");
   txt.append(el("div", "pick-title", info.title || ""), el("div", "pick-sub", info.channel || ""));
-  head.append(img, txt);
+  const trim = el("button", "link pick-trim", state.picker.trim ? "Cancel trim" : "Trim");
+  trim.type = "button";
+  trim.setAttribute("aria-expanded", String(state.picker.trim));
+  trim.onclick = toggleTrim;
+  head.append(img, txt, ...(info.list ? [playlistLink(info.list)] : []), trim);
 
   const groups = [
     ["Video", info.options.filter((o) => o.kind === "video")],
     ["Audio only", info.options.filter((o) => o.kind !== "video")],
   ];
   const parts = [head];
+  if (info.dupes?.length) parts.push(dupeBox(info.dupes));
+  if (state.picker.trim) parts.push(clipRow());
+  if (info.subtitles?.length) parts.push(subsControl(info.subtitles, state.picker.subs));
   for (const [name, opts] of groups) {
     if (!opts.length) continue;
     parts.push(el("div", "pick-group", name));
@@ -1498,6 +1874,7 @@ function renderPicker() {
       const label = o.kind === "video" ? o.label.replace(/^MP4 file, quality /, "") : o.kind === "mp3" ? "MP3" : "M4A";
       b.append(el("b", "", label), el("span", "", [o.kind === "video" ? "MP4" : "Audio", o.sizeText].filter(Boolean).join(", ")));
       b.title = state.settings?.organize ? `${o.label}, saved to YouTube / ${o.folder}` : o.label;
+      b.dataset.id = o.id;
       b.onclick = () => startDownload(o);
       grid.append(b);
     }
@@ -1510,7 +1887,96 @@ function renderPicker() {
   parts.push(cancel);
   p.replaceChildren(...parts);
   p.hidden = false;
+  if (state.picker.trim) {
+    paintClip();
+    return;
+  }
   p.querySelector(".pick")?.focus();
+}
+
+// Compact language picker shown above the format buttons; applies to video formats only.
+function subsControl(tracks, picked) {
+  const box = el("details", "subs");
+  const sum = el("summary", "subs-sum");
+  const arrow = el("span", "subs-arrow");
+  arrow.setAttribute("aria-hidden", "true");
+  const label = el("span", "subs-label");
+  sum.append(arrow, label, el("span", "subs-hint", "Video formats only"));
+  const list = el("div", "subs-list");
+  const updateSummary = () => {
+    const names = tracks.filter((t) => picked.has(t.id)).map((t) => (t.auto ? `${t.name} (auto)` : t.name));
+    label.replaceChildren("Subtitles: ", el("b", "", names.length ? names.join(", ") : "None"));
+  };
+  let autoShown = false;
+  for (const t of tracks) {
+    if (t.auto && !autoShown) {
+      autoShown = true;
+      list.append(el("div", "subs-group", "Auto-generated"));
+    }
+    const row = el("label", "subs-item");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = picked.has(t.id);
+    cb.onchange = () => {
+      if (cb.checked) picked.add(t.id);
+      else picked.delete(t.id);
+      updateSummary();
+    };
+    row.append(cb, el("span", "", t.name));
+    list.append(row);
+  }
+  updateSummary();
+  box.append(sum, list);
+  return box;
+}
+
+// The trimmer over the video. The app checks the range, so there is one parser.
+function clipRow() {
+  const p = state.picker;
+  const row = el("div", "pick-clip");
+  const t = trimmer({ duration: p.info.duration || 0, storyboard: p.info.storyboard, onChange: checkClip });
+  const note = el("p", "pick-note bad");
+  note.id = "pickClipNote";
+  note.setAttribute("aria-live", "polite");
+  row.append(t.el, note);
+  return row;
+}
+
+function toggleTrim() {
+  const p = state.picker;
+  p.trim = !p.trim;
+  p.seq++;
+  p.clip = null;
+  p.error = "";
+  p.run = Promise.resolve();
+  renderPicker();
+  if (p.trim) $("picker").querySelector(".trim-handle")?.focus();
+}
+
+function checkClip(range) {
+  const p = state.picker;
+  const seq = ++p.seq;
+  p.run = (async () => {
+    const res = await downy.checkClip(range, p.info.duration || 0);
+    if (state.picker !== p || seq !== p.seq) return;
+    p.clip = res.ok ? res.data : null;
+    p.error = res.ok ? "" : res.error;
+    paintClip();
+  })();
+}
+
+function paintClip() {
+  const p = state.picker;
+  const note = $("pickClipNote");
+  if (!note) return;
+  note.textContent = p.error;
+  const part = p.clip && p.info.duration ? (p.clip.end - p.clip.start) / p.info.duration : 1;
+  for (const b of $("picker").querySelectorAll(".pick")) {
+    b.disabled = !!p.error;
+    // The size of the part, estimated like the confirm window does.
+    const o = p.info.options.find((x) => x.id === b.dataset.id);
+    b.lastChild.textContent = [o.kind === "video" ? "MP4" : "Audio", o.size ? size(Math.round(o.size * part)) : ""].filter(Boolean).join(", ");
+  }
 }
 
 function closePicker() {
@@ -1519,11 +1985,15 @@ function closePicker() {
 }
 
 async function startDownload(option) {
-  const { url } = state.picker;
+  const p = state.picker;
+  await p.run;
+  if (state.picker !== p || p.error) return;
+  const { url, clip } = p;
+  const subs = p.info.subtitles?.length ? [...p.subs] : undefined;
   closePicker();
   $("url").value = "";
   try {
-    const d = await call(downy.download, url, option.id);
+    const d = await call(downy.download, url, option.id, clip, subs, state.scheduleMode);
     state.tab = "downloads";
     state.folder = null;
     flash(d.id);
@@ -1567,6 +2037,30 @@ function flash(id) {
 // --------------------------------------------------------------- settings
 
 const LIMITS = { connections: [1, 32], maxActive: [1, 10] };
+const RATE_UNITS = { KB: 1024, MB: 1048576 };
+const formatRateValue = (bytes, unit) => (bytes / RATE_UNITS[unit]).toFixed(2).replace(/\.?0+$/, "");
+
+let limitTargetId = null;
+
+function openLimitDialog(id) {
+  const d = state.downloads.find((x) => x.id === id);
+  if (!d) return;
+  limitTargetId = id;
+  const form = $("limitForm");
+  const speedIn = form.elements.speedLimit;
+  const unitSel = form.elements.limitUnit;
+  if (d.limit) {
+    const unit = d.limit >= RATE_UNITS.MB ? "MB" : "KB";
+    speedIn.value = formatRateValue(d.limit, unit);
+    unitSel.value = unit;
+  } else {
+    speedIn.value = "1";
+    unitSel.value = "MB";
+  }
+  $("limitDialog").showModal();
+  speedIn.focus();
+  speedIn.select();
+}
 
 function renderSettings() {
   const s = state.settings;
@@ -1578,7 +2072,14 @@ function renderSettings() {
   $("setDir").title = s.downloadDir;
   $("welcomeDir").textContent = s.downloadDir;
   $("openFolder").title = `Open the download folder, ${s.downloadDir}`;
-  for (const name of ["organize", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) f.elements[name].checked = !!s[name];
+  const unit = s.limitUnit === "KB" ? "KB" : "MB";
+  const speedIn = f.elements.speedLimit;
+  const unitSel = f.elements.limitUnit;
+  if (document.activeElement !== speedIn) speedIn.value = formatRateValue(s.speedLimit, unit);
+  unitSel.value = unit;
+  speedIn.disabled = !s.limitOn;
+  unitSel.disabled = !s.limitOn;
   roll(f.elements.connections, s.connections);
   roll(f.elements.maxActive, s.maxActive);
   for (const b of f.querySelectorAll("[data-step]")) {
@@ -1784,6 +2285,34 @@ async function finishExtensionStep() {
 async function saveSetting(patch) {
   state.settings = await call(downy.setSettings, patch);
   renderSettings();
+  render();
+  defaultHint();
+}
+
+let lastStop = "06:00";
+
+function renderSchedule() {
+  const s = state.schedule;
+  if (!s) return;
+  if (s.stop) lastStop = s.stop;
+  const start = $("schStart");
+  const repeat = $("schRepeat");
+  const stopOn = $("schStopOn");
+  const stop = $("schStop");
+  const after = $("schAfter");
+  if (document.activeElement !== start && start.value !== s.start) start.value = s.start;
+  if (repeat.value !== s.repeat) repeat.value = s.repeat;
+  stopOn.checked = !!s.stop;
+  stop.disabled = !s.stop;
+  const stopVal = s.stop || lastStop;
+  if (document.activeElement !== stop && stop.value !== stopVal) stop.value = stopVal;
+  if (after.value !== s.after) after.value = s.after;
+}
+
+async function saveSchedule(patch) {
+  state.schedule = await call(downy.setSchedule, patch);
+  renderSchedule();
+  render();
   defaultHint();
 }
 
@@ -1818,6 +2347,11 @@ function wire() {
     if (isYoutube(url)) getFormats(url);
     else addFile(url);
   });
+  $("scheduleBtn").onclick = () => {
+    state.scheduleMode = !state.scheduleMode;
+    $("scheduleBtn").setAttribute("aria-pressed", String(state.scheduleMode));
+    defaultHint();
+  };
   $("url").addEventListener("input", () => {
     if (state.picker) closePicker();
     defaultHint();
@@ -1827,9 +2361,10 @@ function wire() {
   const takeLink = (text) => {
     $("url").value = text;
     if (isYoutube(text)) getFormats(text);
+    else if (isZipLink(text)) checkZip(text);
     else {
       $("url").focus();
-      setHint("Press Enter to download this file into Downloads", false, "arrowDown");
+      setHint(state.scheduleMode ? "Press Enter to add this file to the schedule" : "Press Enter to download this file into Downloads", false, "arrowDown");
     }
   };
   document.addEventListener("paste", (e) => {
@@ -1848,10 +2383,37 @@ function wire() {
     const text = (listed || data?.getData("text/plain") || "").trim();
     if (/^https?:\/\//i.test(text)) takeLink(text);
   });
+  $("search").addEventListener("input", (e) => {
+    setQuery(e.target.value);
+    render();
+  });
+  $("searchClear").onclick = () => clearSearch(true);
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      openTab("done", state.tab === "done" ? state.folder : null);
+      const input = $("search");
+      input.focus();
+      input.select();
+      return;
+    }
     if (e.key !== "Escape") return;
-    if (state.picker) closePicker();
-    else if (state.select && !document.querySelector("dialog[open]")) endSelect();
+    if (state.picker) {
+      if (e.target === $("search")) e.preventDefault();
+      closePicker();
+    } else if (state.select && !document.querySelector("dialog[open]")) {
+      if (e.target === $("search")) e.preventDefault();
+      endSelect();
+    } else if (viewOf() === "done" && !document.querySelector("dialog[open]")) {
+      if (state.query) {
+        e.preventDefault();
+        clearSearch(document.activeElement === $("search"));
+      } else if (document.activeElement === $("search")) {
+        e.preventDefault();
+        $("search").blur();
+      }
+    }
   });
   $("selDone").onclick = endSelect;
   $("selResume").onclick = () => batchPicked("all");
@@ -1886,6 +2448,7 @@ function wire() {
     const res = await downy.recheckTools();
     if (res.ok) state.tools = res.data;
     renderSettings();
+    renderSchedule();
     dialog.showModal();
     // Start with focus on the window itself, so no link shows a focus ring until the keyboard is used.
     dialog.focus();
@@ -1896,6 +2459,36 @@ function wire() {
     if (e.target === dialog) dialog.close();
   });
   $("openSettings").onclick = openSettings;
+
+  const limitDialog = $("limitDialog");
+  const limitForm = $("limitForm");
+  limitDialog.addEventListener("click", (e) => {
+    if (e.target === limitDialog) limitDialog.close();
+  });
+  $("limitClear").onclick = async () => {
+    if (!limitTargetId) return;
+    try {
+      await call(downy.setLimit, limitTargetId, 0);
+      limitDialog.close();
+    } catch {}
+  };
+  limitForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!limitTargetId) return;
+    const speedIn = limitForm.elements.speedLimit;
+    const unitSel = limitForm.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const unit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      speedIn.focus();
+      speedIn.select();
+      return;
+    }
+    try {
+      await call(downy.setLimit, limitTargetId, Math.round(value * RATE_UNITS[unit]));
+      limitDialog.close();
+    } catch {}
+  });
   const chooseFolder = async () => {
     state.settings = await call(downy.chooseFolder);
     renderSettings();
@@ -1951,17 +2544,60 @@ function wire() {
       }
     });
   }
-  for (const name of ["organize", "confirm", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
+  for (const name of ["organize", "subtitleFiles", "allNetworks", "limitOn", "confirm", "warnDuplicates", "showOnStart", "closeToTray", "openAtLogin", "notify"]) {
     form.elements[name].addEventListener("change", (e) => saveSetting({ [name]: e.target.checked }));
   }
+  const saveRate = () => {
+    const speedIn = form.elements.speedLimit;
+    const unitSel = form.elements.limitUnit;
+    const value = Number(speedIn.value.trim());
+    const limitUnit = unitSel.value === "KB" ? "KB" : "MB";
+    if (!speedIn.value.trim() || !Number.isFinite(value) || value <= 0) {
+      const savedUnit = state.settings.limitUnit === "KB" ? "KB" : "MB";
+      speedIn.value = formatRateValue(state.settings.speedLimit, savedUnit);
+      unitSel.value = savedUnit;
+      return;
+    }
+    saveSetting({ speedLimit: Math.round(value * RATE_UNITS[limitUnit]), limitUnit });
+  };
+  form.elements.speedLimit.addEventListener("change", saveRate);
+  form.elements.limitUnit.addEventListener("change", saveRate);
+  form.elements.speedLimit.addEventListener("keydown", (e) => {
+    // Keep Enter from submitting the dialog form and closing Settings.
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    e.target.blur();
+  });
   for (const b of form.querySelectorAll("[data-step]")) {
     b.onclick = () => {
       const key = b.dataset.step;
       saveSetting({ [key]: state.settings[key] + Number(b.dataset.delta) });
     };
   }
+  const onStart = (e) => {
+    const val = e.target.value;
+    if (val && val !== state.schedule?.start) saveSchedule({ start: val });
+  };
+  $("schStart").addEventListener("input", onStart);
+  $("schStart").addEventListener("change", onStart);
+  $("schRepeat").addEventListener("change", (e) => saveSchedule({ repeat: e.target.value }));
+  $("schStopOn").addEventListener("change", (e) => {
+    saveSchedule({ stop: e.target.checked ? ($("schStop").value || lastStop) : "" });
+  });
+  const onStop = (e) => {
+    const val = e.target.value;
+    if (val) {
+      lastStop = val;
+      if ($("schStopOn").checked && val !== state.schedule?.stop) saveSchedule({ stop: val });
+    }
+  };
+  $("schStop").addEventListener("input", onStop);
+  $("schStop").addEventListener("change", onStop);
+  $("schAfter").addEventListener("change", (e) => saveSchedule({ after: e.target.value }));
 
-  downy.onDownloads((list) => {
+  downy.onDownloads((delta) => {
+    const list = applyDelta(state.byId, delta);
+    if (!list) return resync();
     state.downloads = list;
     trackSpeed();
     render();
@@ -1969,6 +2605,13 @@ function wire() {
   downy.onSettings((s) => {
     state.settings = s;
     renderSettings();
+    render();
+  });
+  downy.onSchedule((sch) => {
+    state.schedule = sch;
+    renderSchedule();
+    render();
+    defaultHint();
   });
   downy.onInstall((st) => {
     state.install = st;
@@ -1984,6 +2627,11 @@ function wire() {
     state.extension = x;
     renderExtension();
   });
+  downy.onPlaylist((url) => {
+    $("url").value = url;
+    openPlaylist(url);
+  });
+  downy.onGrab((listing) => openGrab(listing));
   downy.onFocus((id) => {
     state.folder = null;
     render();
@@ -1991,11 +2639,22 @@ function wire() {
   });
 }
 
+// An update named a row this window never got, so it reads the whole list again.
+async function resync() {
+  const res = await downy.state();
+  if (!res.ok) return;
+  state.byId = new Map(res.data.downloads.map((d) => [d.id, d]));
+  state.downloads = res.data.downloads;
+  trackSpeed();
+  render();
+}
+
 (async function init() {
   wire();
   const res = await downy.state();
   if (!res.ok) return toast(res.error, true);
-  Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install });
+  state.byId = new Map(res.data.downloads.map((d) => [d.id, d]));
+  Object.assign(state, { downloads: res.data.downloads, settings: res.data.settings, tools: res.data.tools, extension: res.data.extension, update: res.data.update, install: res.data.install, schedule: res.data.schedule });
   state.steps = toolsMissing() ? 3 : 2;
   $("folderStepCount").textContent = `Step 1 of ${state.steps}`;
   if (res.data.maximized) {
@@ -2005,6 +2664,7 @@ function wire() {
   trackSpeed();
   render();
   renderSettings();
+  renderSchedule();
   renderExtension();
   renderUpdate();
   renderTools();

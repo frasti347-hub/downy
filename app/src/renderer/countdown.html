@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'">
+<title>Scheduled downloads finished</title>
+<link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css">
+<link rel="stylesheet" href="prompt.css">
+<link rel="stylesheet" href="countdown.css">
+</head>
+<body>
+<main class="card countdown-card" id="card">
+  <div class="countdown-body">
+    <div class="countdown-icon" data-icon="hourglass" aria-hidden="true"></div>
+    <div class="countdown-text">
+      <h1 class="title" id="heading">Scheduled downloads finished</h1>
+      <p class="sub countdown-msg" id="msg" aria-live="polite"></p>
+    </div>
+  </div>
+  <footer class="foot">
+    <button type="button" class="btn primary go" id="cancel">Cancel</button>
+  </footer>
+</main>
+
+<script src="icons.js"></script>
+<script src="countdown.js"></script>
+</body>
+</html>
